@@ -8,6 +8,7 @@ import { api } from './client';
 import { date,money,Panel,Status,Table,useNarrow } from './components';
 import { DateField } from './date-field';
 import {readUsageTarget} from './usage-navigation';
+import {pricingWindowLabel} from './time-pricing-fields';
 
 type Props={data:PlatformSnapshot;kind:'calls'|'reviews'|'overview';reconcile:(c:CallLog)=>void;detail:(title:string,content:ReactNode)=>void;initialQuery?:CallQuery;active?:boolean;targetId?:string|null;setPage?:(page:string)=>void};
 const emptyFilters={from:'',to:'',requestId:'',subjectId:'',subjectType:'',organizationId:'',resultGroup:'',modelId:'',serviceId:'',poolId:'',projectId:'',credentialId:'',purpose:'',outcome:'',billableState:'',errorCode:'',errorCodeMissing:'',serviceMissing:''};
@@ -53,6 +54,10 @@ export function useCallDetail(d:PlatformSnapshot,detail:Props['detail']){
       <section className="detail-group"><h3>用量与计价</h3><dl className="detail-list">{[
         ['用量完整性',c.usageFinal===true?'完整':'未知 / 不完整'],['用量',c.meteredUsage?meteredUsageText(c.meteredUsage):c.usageFinal===true?`${c.inputTokens} / ${c.outputTokens} / ${c.cachedInputTokens}`:'未知'],
         ['实际费用',c.billableState==='pending_review'?'待核对（不代表免费）':money(c.actualAmount)],['预占金额',c.admission?money(c.admission.reservedAmount):c.reservationId?'历史未知':'未预占'],
+        ...(c.admission?.price?.pricingWindow?[['计费时段',pricingWindowLabel(c.admission.price.pricingWindow)]]:[]),
+        ...(c.admission?.price?.pricingWindow?.calendarVersion?[['计费日历版本',c.admission.price.pricingWindow.calendarVersion]]:[]),
+        ...(hasPermission(d.actor,'costs.read')&&c.admission?.costPrice?.pricingWindow?[['上游成本时段',pricingWindowLabel(c.admission.costPrice.pricingWindow)]]:[]),
+        ...(hasPermission(d.actor,'costs.read')&&c.admission?.price?.billing?.timeMultiplier!==undefined?[['时段计费倍率',`×${c.admission.price.billing.timeMultiplier}`]]:[]),
         ...(hasPermission(d.actor,'costs.read')?[['计费倍率',c.admission?.price?.billing?`×${c.admission.price.billing.multiplier}`:'历史原价'],['计费基准价',c.admission?.price?.meter?`${c.admission.price.meter.price} 元 / ${METER_UNITS[c.admission.price.meter.unit]}`:c.admission?.price?.billing?`${c.admission.price.billing.base.inputPrice} / ${c.admission.price.billing.base.outputPrice} / ${c.admission.price.billing.base.cachedInputPrice}`:'历史原价'],['成本单价（输入 / 输出 / 缓存）',c.admission?.costPrice?.meter?`${c.admission.costPrice.meter.price} 元 / ${METER_UNITS[c.admission.costPrice.meter.unit]}`:c.admission?.costPrice?`${c.admission.costPrice.inputPrice} / ${c.admission.costPrice.outputPrice} / ${c.admission.costPrice.cachedInputPrice} 元 / 百万 Token`:'未知（不等于零）']]:[]),
         ...(c.admission?.routing?[['路由策略',`${ROUTING_STRATEGIES[c.admission.routing.strategy]} · ${c.admission.routing.candidateCount} 个候选服务`]]:[]),['价格版本',c.admission?.price?.version??'历史模拟 / 未选定'],['输入 / 输出 / 缓存单价',c.admission?.price?.meter?`${c.admission.price.meter.price} × ${c.admission.price.meter.multiplier} 元 / ${METER_UNITS[c.admission.price.meter.unit]}`:c.admission?.price?`${c.admission.price.inputPrice} / ${c.admission.price.outputPrice} / ${c.admission.price.cachedInputPrice} 元 / 百万 Token`:'未知'],
       ].map(([label,value])=><div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl></section>

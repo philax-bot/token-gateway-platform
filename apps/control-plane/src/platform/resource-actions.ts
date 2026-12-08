@@ -173,7 +173,7 @@ export async function resourceAction(tx:WorkspaceTransaction,actor:Member,type:s
         if(s.definitions.some(value=>value.officialPresetId===officialPresetId))throw new ConflictException('该官方模型已登记，请刷新并使用已有模型。');
       }
       if(existing&&(existing.kind??'chat')!==kind)officialPresetId=undefined;
-      if(existing&&(existing.kind??'chat')!==kind)for(const service of s.services.filter(v=>v.mappings.some(m=>m.definitionId===existing.id))){for(const mapping of service.mappings.filter(m=>m.definitionId===existing.id)){mapping.meter=undefined;mapping.inputPrice=null;mapping.outputPrice=null;mapping.cachedInputPrice=null;mapping.costPrice=null;mapping.originalPricing=undefined;}service.configVersion++;service.verification='unverified';service.protocolCapabilities=undefined;service.verificationMessage='模型类型已变更，需要重新配置价格并验证';}
+      if(existing&&(existing.kind??'chat')!==kind)for(const service of s.services.filter(v=>v.mappings.some(m=>m.definitionId===existing.id))){for(const mapping of service.mappings.filter(m=>m.definitionId===existing.id)){mapping.meter=undefined;mapping.inputPrice=null;mapping.outputPrice=null;mapping.cachedInputPrice=null;mapping.costPrice=null;mapping.originalPricing=undefined;mapping.timePricing=undefined;}service.configVersion++;service.verification='unverified';service.protocolCapabilities=undefined;service.verificationMessage='模型类型已变更，需要重新配置价格并验证';}
       const prices=p.referencePrices===undefined?existing?.referencePrices:referencePrices(p.referencePrices,modelProviders(s.providers).map(provider=>provider.id));
       const definition={kind,officialPresetId,providerIds,referencePrices:prices,billingMultiplier,id:existing?.id??newId('model'),name:text(p.name,'name',100),modelId,contextTokens,estimatedOutputTokens,description:String(p.description??''),active:p.active!==false,vendor,capabilities:capabilities as ModelCapability[]|undefined,maxOutputTokens:maxOutputTokens as number|undefined};
       if(existing)Object.assign(existing,definition);else s.definitions.push(definition);return definition;
@@ -193,7 +193,7 @@ export async function resourceAction(tx:WorkspaceTransaction,actor:Member,type:s
         if(changed.has(mapping.definitionId))throw new BadRequestException('duplicate pricing mapping');
         changed.add(mapping.definitionId);
         const definition=pick(s.definitions,mapping.definitionId,'definition');
-        Object.assign(service.mappings.find(item=>item.definitionId===mapping.definitionId)!,mappingPrices(raw,mapping,definition.kind??'chat',s.settings.yuanPerDollar));
+        Object.assign(service.mappings.find(item=>item.definitionId===mapping.definitionId)!,mappingPrices(raw,mapping,definition.kind??'chat',s.settings.yuanPerDollar,s.pricingCalendars));
       }
       return service;
     }
@@ -222,7 +222,7 @@ export async function resourceAction(tx:WorkspaceTransaction,actor:Member,type:s
         if(!value||typeof value!=='object'||Array.isArray(value))throw new BadRequestException('invalid model mapping');
         const m=value as Record<string,unknown>,definition=pick(s.definitions,m.definitionId,'definition');
         if(!provider.kinds.includes(definition.kind??'chat'))throw new BadRequestException('provider does not support this model kind');
-        const prices=mappingPrices(m,existing?.mappings.find(item=>item.definitionId===definition.id),definition.kind??'chat',s.settings.yuanPerDollar);
+        const prices=mappingPrices(m,existing?.mappings.find(item=>item.definitionId===definition.id),definition.kind??'chat',s.settings.yuanPerDollar,s.pricingCalendars);
         return {...prices,definitionId:definition.id,upstreamModel:text(m.upstreamModel,'upstreamModel',120),limits:limits(m.limits)};
       });
       if(new Set(mappings.map(m=>m.definitionId)).size!==mappings.length)throw new BadRequestException('duplicate model mapping');

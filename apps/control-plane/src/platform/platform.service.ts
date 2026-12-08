@@ -1,11 +1,12 @@
 import {projectAttention} from './project-attention';
+import {pricingCalendarReminder} from './pricing-calendar.service';
 import {emptyActivity} from '../store/application-activity';
 import {runModelAcceptance} from './model-acceptance';
 import {queryPeople,queryPeopleOrganizations} from './people-query';
 import {publicUpstreamCredential,routeSecret,frozenServiceCredential,prepareServiceCredentialBinding} from './upstream-credentials';
 import {serviceBaseUrl} from './model-configuration';
 import {simulatePoolRouting} from './routing-simulation';
-import {modelProviders} from '@ai-gateway/contracts';
+import {modelProviders,pricingWindow,PRICING_WEEKDAY_LABELS} from '@ai-gateway/contracts';
 import {prepareQuotaChange} from './quota-changes';
 import {guardrailPolicy,prepareGuardrailPolicy,checkGuardrail,type SafetyQuery} from '@ai-gateway/contracts';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, Optional, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
@@ -92,7 +93,7 @@ export class PlatformService {
     // Keep the workspace reachable for recovery, while explicitly marking all call data unknown.
     let calls:Awaited<ReturnType<DemoStore['queryCalls']>>|null=null;
     try{calls=await this.store.queryCalls({limit:200},this.callScope(s,actorId));}catch{/* no database details in the public snapshot */}
-    return {notificationChannels:hasPermission(actor,'administration.manage')?s.monitoring?.channels??[]:[],upstreamCredentials:hasPermission(actor,'credentials.read')?(s.upstreamCredentials??[]).map(publicUpstreamCredential):[],providers:admin?modelProviders(s.providers):[],revision:s.revision,actor:publicMember(actor),settings:s.settings,pendingReviewCount:calls?.summary.pendingReview??null,callDataQuality:calls?'collected' as const:'collection_failed' as const,
+    return {pricingCalendarReminder:actor.roles.includes('operator')?pricingCalendarReminder(s.pricingCalendars??[]):undefined,pricingCalendars:hasPermission(actor,'pricing.write')?(s.pricingCalendars??[]).map(({id,name})=>({id,name})):[],notificationChannels:hasPermission(actor,'administration.manage')?s.monitoring?.channels??[]:[],upstreamCredentials:hasPermission(actor,'credentials.read')?(s.upstreamCredentials??[]).map(publicUpstreamCredential):[],providers:admin?modelProviders(s.providers):[],revision:s.revision,actor:publicMember(actor),settings:s.settings,pendingReviewCount:calls?.summary.pendingReview??null,callDataQuality:calls?'collected' as const:'collection_failed' as const,
       organizations:s.organizations,members:s.members.filter(m=>admin||peers.has(m.id)).map(m=>admin||m.id===actor.id?publicMember(m):{id:m.id,name:m.name,directoryId:m.directoryId,organizationId:m.organizationId,category:m.category,validUntil:m.validUntil,active:m.active,roles:m.roles}),
       definitions:admin?s.definitions:s.definitions.filter(d=>purposes.some(p=>(p.catalogModels??p.models).some(m=>m.modelId===d.modelId))),
       services:admin?s.services:[],pools:admin?s.pools:[],plans:admin?s.plans:[],rules:admin?s.rules:[],sharedCapacities:admin?(s.sharedCapacities??[]):[],
@@ -233,11 +234,13 @@ export class PlatformService {
       const rates=(value:{inputPrice?:unknown;outputPrice?:unknown;cachedInputPrice?:unknown;meter?:{price:number;unit:string}}|null|undefined,currency='CNY')=>
         value?.meter?`${value.meter.price} ${currency} / ${{per_request:'次',per_image:'张',per_second:'秒',per_1000_characters:'千字符'}[value.meter.unit]??value.meter.unit}`:
         value?`${[value.inputPrice,value.outputPrice,value.cachedInputPrice].map(price=>price==null?'未知':String(price)).join(' / ')} ${currency} / 百万 Token`:'未知';
+      const pricingTrial=typeof p.pricingTrial==='string'?new Date(p.pricingTrial):undefined;
+      if(pricingTrial&&!Number.isFinite(pricingTrial.getTime()))throw new BadRequestException('请选择有效的计价核对时间。');
       impact.servicePricing=p.mappings.map((value:unknown)=>{
         if(!value||typeof value!=='object'||Array.isArray(value))throw new BadRequestException('invalid model mapping');
         const raw=value as Record<string,unknown>;
         const before=existing?.mappings.find(mapping=>mapping.definitionId===raw.definitionId),definition=s.definitions.find(d=>d.id===raw.definitionId),multiplier=definition?.billingMultiplier??1;
-        const after=(raw.priceCurrencies!==undefined||before?.originalPricing)&&definition?mappingPrices(raw,before,definition.kind??'chat',s.settings.yuanPerDollar):
+        const after=(raw.priceCurrencies!==undefined||before?.originalPricing||raw.timePricing!==undefined||before?.timePricing)&&definition?mappingPrices(raw,before,definition.kind??'chat',s.settings.yuanPerDollar,s.pricingCalendars):
           {...before,...Object.fromEntries(Object.entries(raw).filter(([key,value])=>key!=='originalPricing'&&value!==undefined))} as Partial<ModelService['mappings'][number]>;
         function describe(mapping:Partial<ModelService['mappings'][number]>|undefined,target:'baseline'|'cost'){
           const original=mapping?.originalPricing?.[target];
@@ -249,8 +252,29 @@ export class PlatformService {
         }
         const effective=after.meter?rates({meter:{...after.meter,price:after.meter.price*multiplier}}):
           rates(Object.fromEntries(['inputPrice','outputPrice','cachedInputPrice'].map(key=>[key,typeof after[key as 'inputPrice']==='number'?Number(after[key as 'inputPrice'])*multiplier:null])));
+        const summarizeSchedule=(target:'baseline'|'cost')=>{
+          const rule=after.timePricing?.[target];
+          if(!rule)return before?.timePricing?.[target]?'改为固定价格':undefined;
+          const days=rule.dayMode==='daily'?'每天':rule.dayMode==='workdays'?'法定工作日':rule.weekdays.map(day=>PRICING_WEEKDAY_LABELS[day]).join('、');
+          const calendar=rule.calendarId?s.pricingCalendars?.find(item=>item.id===rule.calendarId)?.name:undefined;
+          const fallback=rule.missingCalendar==='weekly'?'按每周规则':rule.missingCalendar==='unavailable'?'暂停计价':'按低谷';
+          const hours=rule.peakHours.map(({start,end})=>`${start}–${end}`).join('、');
+          const dates=rule.offPeakDates.length?`。全天低谷日期 ${rule.offPeakDates.join('、')}`:'';
+          return `${rule.timeZone} ${days} ${hours} ×${rule.peakMultiplier}，其余时段 ×${rule.offPeakMultiplier}${calendar?`。日历 ${calendar}，年份缺失时${fallback}`:''}${dates}`;
+        };
+        const trial=(target:'baseline'|'cost')=>{
+          const rule=after.timePricing?.[target],prices=target==='baseline'?after:after.costPrice;
+          if(!pricingTrial||!rule||!prices)return undefined;
+          const window=pricingWindow(rule,pricingTrial,s.pricingCalendars);
+          const local=pricingTrial.toLocaleString('zh-CN',{timeZone:rule.timeZone,hourCycle:'h23'});
+          const calendar=window.calendarVersion?` · 日历版本 ${window.calendarVersion}`:window.calendarMissing?' · 当年日历未发布':'';
+          if(window.unavailable)return `${local} · 计费待核对${calendar}`;
+          const factor=window.multiplier*(target==='baseline'?multiplier:1);
+          const amounts=Object.fromEntries((['inputPrice','outputPrice','cachedInputPrice'] as const).map(key=>[key,typeof prices[key]==='number'?Number((prices[key]!*factor).toPrecision(15)):null]));
+          return `${local} · ${window.band==='peak'?'高峰':'低谷'} ×${window.multiplier} · ${rates(amounts)}${calendar}`;
+        };
         return {definitionId:raw.definitionId,upstreamModel:raw.upstreamModel??before?.upstreamModel,name:definition?.name??raw.definitionId,
-          multiplier,beforeBase:describe(before,'baseline'),afterBase:describe(after,'baseline'),beforeCost:hasPermission(actor,'costs.read')?describe(before,'cost'):'无查看权限',afterCost:hasPermission(actor,'costs.read')?describe(after,'cost'):'无查看权限',effective};
+          multiplier,beforeBase:describe(before,'baseline'),afterBase:describe(after,'baseline'),beforeCost:hasPermission(actor,'costs.read')?describe(before,'cost'):'无查看权限',afterCost:hasPermission(actor,'costs.read')?describe(after,'cost'):'无查看权限',baselineSchedule:summarizeSchedule('baseline'),baselineTrial:trial('baseline'),...(hasPermission(actor,'costs.read')?{costSchedule:summarizeSchedule('cost'),costTrial:trial('cost')}:{ }),effective};
       });
     }
     if(['project.reclaim','project.return','project.extend','application.reclaim','application.extend'].includes(c.type)){const view=await this.repository.view();impact.quotaChange=prepareQuotaChange(s,actor,c.type,p,view.batches,view.budgets);impact.preserves=['历史授额与消费','已准入请求继续按原批次结算'];}
@@ -510,13 +534,13 @@ export class PlatformService {
           await this.store.markVerificationAttempt(run.id,mapping.definitionId);
           const kind=before.definitions.find(d=>d.id===mapping.definitionId)?.kind??'chat';
           if(kind!=='chat'){await this.store.appendVerificationResult(run.id,await probeModelCatalog(service.baseUrl,{...mapping,kind},credential??null,modelProviders(before.providers).find(p=>p.id===(service.providerId??'openai-compatible'))?.adapter));continue;}
-          const price=verificationPrice(service.id,service.configVersion,mapping);
           for(const protocol of modelProtocols){
             // Every diagnostic is metered independently. Optional protocol failure does not invalidate Chat.
             const transport=this.higress?.enabled?await this.higress.transport({serviceId:service.id,definitionId:mapping.definitionId,poolId:'',baseUrl:service.baseUrl,protocolPaths:service.protocolPaths,credential:frozen,credentialRef:service.credentialRef,upstreamModel:mapping.upstreamModel,maxOutputTokens:1}):null;
             if(transport?.kind==='unavailable')throw new Error('Higress route is not applied');
             const hop=transport?.kind==='higress'?transport:null;
             const url=hop?hop.baseUrl+(protocol==='chat'?'/v1/chat/completions':'/v1/'+protocol):protocolUrl(service.baseUrl,protocol,service.protocolPaths);
+            const price=verificationPrice(service.id,service.configVersion,mapping,before.pricingCalendars);
             const result=await probeProtocol(protocol,url,protocol==='chat'&&hop?hop.model:mapping.upstreamModel,hop?process.env.UPSTREAM_HIGRESS_INTERNAL:credential,!!hop,mapping,price);
             await this.store.appendVerificationResult(run.id,result);
           }
@@ -611,7 +635,8 @@ export class PlatformService {
     const candidates=batches.filter(b=>b.sourceId===actorId&&b.purpose===request.purpose&&b.projectId===request.identity.projectId&&Date.parse(b.expiresAt)>Date.now()&&b.modelIds.includes(request.modelId));
     let reason:ReasonCode='no_quota',eligible=0;
     let requestLimits:RequestLimitDiagnostic|undefined;
-    for(const batch of candidates)for(const quote of admissionOptionsForBatch(s,request,batch,true)){if(quote.reason){reason=quote.reason;requestLimits=quote.requestLimits;continue;}
+    const pricingAt=new Date();
+    for(const batch of candidates)for(const quote of admissionOptionsForBatch(s,request,batch,true,pricingAt)){if(quote.reason){reason=quote.reason;requestLimits=quote.requestLimits;continue;}
       eligible++;
       if(batch.availableAmount<quote.admission.reservedAmount){reason='quota_insufficient';requestLimits=undefined;continue;}
       const e=s.entitlements.find(e=>e.id===batch.entitlementId);

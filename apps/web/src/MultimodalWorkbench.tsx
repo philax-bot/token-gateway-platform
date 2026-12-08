@@ -1,10 +1,11 @@
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {MODEL_KINDS,type ModelKind,type PlatformSnapshot,type PriceSnapshot} from '@ai-gateway/contracts';
-import {api,gatewayBaseUrl,gatewayFailureMessage} from './client';
+import {api,gatewayBaseUrl,gatewayErrorCode,gatewayFailureMessage} from './client';
 import {Field,Panel,money} from './components';
 import {AdmissionTicket,type TicketRow} from './model-surface';
 import {MediaResult,downloadBlob} from './media-result';
 import {purposeLabels,type OnlineModelRequest} from './Online';
+import {pricingWindowLabel} from './time-pricing-fields';
 
 type MediaKind=Exclude<ModelKind,'chat'>;
 interface Quote {decision:'allow'|'deny';reasonMessage?:string;reservedAmount?:number;price?:PriceSnapshot;sourceName?:string}
@@ -78,7 +79,15 @@ export function MultimodalWorkbench({data,purposeId,onPurpose,modelRequest,refre
       else{headers['Content-Type']='application/json';body=JSON.stringify(requestBody());}
       started=true;
       const response=await fetch(`${gatewayBaseUrl}/v1/${paths[kind]}`,{method:'POST',body,headers,signal:controller.signal});
-      received=true;if(!response.ok)throw new Error(gatewayFailureMessage(await response.text()));
+      received=true;
+      if(!response.ok){
+        const raw=await response.text();
+        if(gatewayErrorCode(raw)==='policy_stale'){
+          setRequestId('');setReceipt(null);setError(gatewayFailureMessage(raw));
+          return;
+        }
+        throw new Error(gatewayFailureMessage(raw));
+      }
       if(kind==='tts')setAudio(URL.createObjectURL(await response.blob()));
       else setResult(await response.json());
       setReceipt(previous=>previous?{...previous,state:'done'}:previous);
@@ -97,6 +106,7 @@ export function MultimodalWorkbench({data,purposeId,onPurpose,modelRequest,refre
     if(quote.sourceName)ticketRows.push({label:'来源',value:quote.sourceName});
     if(units!==undefined)ticketRows.push({label:'预估用量',value:`${units.toLocaleString('zh-CN')} ${kind==='image'?'张':kind==='video'?'秒':kind==='tts'?'字符':''}`.trim()});
     if(quote.price)ticketRows.push({label:'价格版本',value:`v${quote.price.version}`});
+    if(quote.price?.pricingWindow)ticketRows.push({label:'计费时段',value:pricingWindowLabel(quote.price.pricingWindow)});
   }
   return <Panel title="多模态工作台" actions={<button type="button" className="ghost" onClick={()=>setPage('media-tasks')}>视频任务中心</button>}>
     <p className="secondary">使用当前用途的模型权限与额度。先预估再调用；视频提交后由后台持续查询，关闭页面不会停止任务。</p>

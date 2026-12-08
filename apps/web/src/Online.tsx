@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { PlatformSnapshot, PriceSnapshot } from '@ai-gateway/contracts';
-import { api,gatewayBaseUrl,gatewayFailureMessage } from './client';
+import { api,gatewayBaseUrl,gatewayErrorCode,gatewayFailureMessage } from './client';
 import { money, Field } from './components';
 import { fundingSourceSummary,fundingSources } from './quota-view';
 import { AdmissionTicket, type TicketRow } from './model-surface';
+import {pricingWindowLabel} from './time-pricing-fields';
 
 export const purposeLabels:Record<string,string>={not_open:'未开通模型',model_unavailable:'模型暂不可用',price_unconfigured:'价格未确认',no_quota:'无有效额度',quota_insufficient:'额度不足',ready:'可使用'};
 interface Quote {decision:'allow'|'deny';reasonCode:string;sourceName?:string;reservedAmount?:number;price?:PriceSnapshot;estimatedInputTokens?:number;estimatedOutputTokens?:number;maxOutputTokens?:number}
@@ -69,7 +70,14 @@ export function Online({data,purposeId,onPurpose,refresh,modelRequest,setPage}:{
       started=true;
       const response=await fetch(`${gatewayBaseUrl}/v1/chat/completions`,{method:'POST',signal:controller.signal,headers:{'content-type':'application/json',authorization:`Bearer ${credential.token}`,'idempotency-key':id,'x-price-version':quote.price.version},body:JSON.stringify({model,messages,...(maxOutput===''?{}:{max_tokens:Number(maxOutput)}),stream:true})});
       received=true;
-      if(!response.ok)throw new Error(gatewayFailureMessage(await response.text()));
+      if(!response.ok){
+        const raw=await response.text();
+        if(gatewayErrorCode(raw)==='policy_stale'){
+          setReceipt(null);setTurns(previous=>previous.filter(turn=>turn.id!==id));setInput(prompt);setError(gatewayFailureMessage(raw));
+          return;
+        }
+        throw new Error(gatewayFailureMessage(raw));
+      }
       if(!response.body)throw new Error('响应流不可用');
       const reader=response.body.getReader(),decoder=new TextDecoder();let buffer='',text='';
       while(true){
@@ -96,6 +104,7 @@ export function Online({data,purposeId,onPurpose,refresh,modelRequest,setPage}:{
   if(quote?.decision==='allow'){
     ticketRows.push({label:'估算',value:`输入 ${quote.estimatedInputTokens} · 输出 ${quote.estimatedOutputTokens} Token`});
     ticketRows.push({label:'价格',value:`版本 ${quote.price?.version??'未知'}${quote.maxOutputTokens===undefined?' · 使用上游默认输出上限':` · 生成上限 ${quote.maxOutputTokens} Token`}`});
+    if(quote.price?.pricingWindow)ticketRows.push({label:'计费时段',value:pricingWindowLabel(quote.price.pricingWindow)});
   }
   if(receipt){
     ticketRows.push({label:'请求编号',value:<code>{receipt.requestId}</code>});

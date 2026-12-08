@@ -22,6 +22,7 @@ import { SessionGuard } from './platform/session.guard';
 import { PlatformService } from './platform/platform.service';
 import { PlatformController } from './platform/platform.controller';
 import { MaintenanceService } from './platform/maintenance.service';
+import { PricingCalendarService } from './platform/pricing-calendar.service';
 import { MonitoringService } from './platform/monitoring.service';
 import { DiagnosticsController } from './store/diagnostics.controller';
 import {AgentInstancesController} from './agents/agent-instances.controller';
@@ -46,6 +47,7 @@ import {LocalOctopImportController} from './agents/local-octop-import.controller
     SessionGuard,
     PlatformService,
     MaintenanceService,
+    PricingCalendarService,
     MonitoringService,
     AgentInstancesService,
     LocalOctopRuntime,

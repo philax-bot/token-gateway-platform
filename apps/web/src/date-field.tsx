@@ -104,7 +104,7 @@ export function DateField({ id, helpId, value, onChange, mode = 'date', required
     {valueText && !disabled && <button type="button" className="date-field-clear" aria-label="清除日期" onClick={() => { onChange(''); close(); }}>×</button>}
     {/* Keeps native form validation for required date fields; an invalid submit is
         reported on the trigger instead of an invisible input. */}
-    <input ref={guardRef} className="date-field-guard" tabIndex={-1} aria-hidden="true" required={required} value={valueText} onChange={() => { }} onInvalid={event => { event.preventDefault(); setInvalid(true); requestAnimationFrame(() => triggerRef.current?.focus()); }} />
+    {required&&<input ref={guardRef} className="date-field-guard" tabIndex={-1} aria-hidden="true" required value={valueText} onChange={() => { }} onInvalid={event => { event.preventDefault(); setInvalid(true); requestAnimationFrame(() => triggerRef.current?.focus()); }} />}
     {invalid && <small className="date-field-error" role="alert">请选择{mode === 'datetime' ? '日期与时间' : '日期'}。</small>}
     {open && <div ref={panelRef} className={`date-panel ${placement.up ? 'is-up' : ''} ${placement.right ? 'is-right' : ''}`} style={placement.top === undefined ? undefined : { top: placement.top }} id={panelId} role="dialog" aria-modal="false" aria-labelledby={monthId} onKeyDown={panelKey}>
       <div className="date-panel-head">

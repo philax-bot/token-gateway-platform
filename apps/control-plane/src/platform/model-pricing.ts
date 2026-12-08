@@ -1,5 +1,5 @@
 import {BadRequestException} from '@nestjs/common';
-import {REFERENCE_PRICE_CURRENCIES,REFERENCE_PRICE_UNITS,type ModelKind,type ModelReferencePrice,type ModelService,type ServicePriceAmounts,type ServicePriceTarget} from '@ai-gateway/contracts';
+import {PRICING_WEEKDAYS,REFERENCE_PRICE_CURRENCIES,REFERENCE_PRICE_UNITS,type ModelKind,type ModelReferencePrice,type ModelService,type PricingCalendarOption,type ServicePriceAmounts,type ServicePriceTarget,type TimePricing} from '@ai-gateway/contracts';
 import {isDeepStrictEqual} from 'node:util';
 import {meterPrice} from './model-configuration';
 import {text} from './validation';
@@ -48,6 +48,55 @@ export function modelMultiplier(value:unknown):number {
 
 const tokenKeys=['inputPrice','outputPrice','cachedInputPrice'] as const;
 
+function timePricingRule(raw:unknown,calendars:readonly PricingCalendarOption[]):TimePricing {
+  if(!raw||typeof raw!=='object'||Array.isArray(raw))throw new BadRequestException('分时计价规则格式无效。');
+  const rule=raw as TimePricing;
+  let timeZone:string;
+  try{
+    if(typeof rule.timeZone!=='string'||!rule.timeZone||rule.timeZone.length>64||/^[+-]/.test(rule.timeZone))throw new Error();
+    timeZone=new Intl.DateTimeFormat('en',{timeZone:rule.timeZone}).resolvedOptions().timeZone;
+  }catch{throw new BadRequestException('请填写有效的 IANA 时区，例如 Asia/Shanghai。');}
+  const {basis,dayMode,calendarId,missingCalendar}=rule;
+  if(basis!==undefined&&basis!=='off_peak'||dayMode!==undefined&&!['weekly','workdays','daily'].includes(dayMode))throw new BadRequestException('高峰日期规则或价格基准无效。');
+  if(calendarId!==undefined&&!calendars.some(calendar=>calendar.id===calendarId)||dayMode==='workdays'&&!calendarId)throw new BadRequestException('请选择企业设置中已登记的计费日历。');
+  if(missingCalendar!==undefined&&!['weekly','off_peak','unavailable'].includes(missingCalendar))throw new BadRequestException('日历缺失时的计费方式无效。');
+  if(!Array.isArray(rule.weekdays)||(!dayMode||dayMode==='weekly')&&!rule.weekdays.length||rule.weekdays.length>7||rule.weekdays.some(day=>!PRICING_WEEKDAYS.includes(day)))throw new BadRequestException('请选择有效的高峰星期。');
+  if(!Array.isArray(rule.peakHours)||!rule.peakHours.length||rule.peakHours.length>12)throw new BadRequestException('请填写 1 至 12 个高峰时段。');
+  const time=/^(?:[01]\d|2[0-3]):[0-5]\d$/;
+  const peakHours=rule.peakHours.map(window=>{
+    if(!window||typeof window.start!=='string'||typeof window.end!=='string'||!time.test(window.start)||!(time.test(window.end)||window.end==='24:00')||window.start>=window.end)throw new BadRequestException('高峰时段须使用 24 小时制，结束时间应晚于开始时间。跨午夜请拆成两段。');
+    return {start:window.start,end:window.end};
+  }).sort((a,b)=>a.start.localeCompare(b.start));
+  if(peakHours.some((window,index)=>index>0&&window.start<peakHours[index-1].end))throw new BadRequestException('高峰时段不能重叠。');
+  if(!Array.isArray(rule.offPeakDates)||rule.offPeakDates.length>366||rule.offPeakDates.some(date=>{
+    if(typeof date!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(date))return true;
+    const parsed=new Date(date);
+    return !Number.isFinite(parsed.getTime())||parsed.toISOString().slice(0,10)!==date;
+  }))throw new BadRequestException('全天低谷日期必须是有效日期，最多 366 个。');
+  const {peakMultiplier,offPeakMultiplier}=rule;
+  try{modelMultiplier(peakMultiplier);modelMultiplier(offPeakMultiplier);}
+  catch{throw new BadRequestException('分时倍率须在 0 至 100 之间，最多六位小数。');}
+  if(offPeakMultiplier>peakMultiplier)throw new BadRequestException('低谷倍率不能大于高峰倍率。');
+  if(basis==='off_peak'&&offPeakMultiplier!==1)throw new BadRequestException('低谷基准价的倍率固定为 1。');
+  return {timeZone,weekdays:PRICING_WEEKDAYS.filter(day=>rule.weekdays.includes(day)),peakHours,offPeakDates:[...new Set(rule.offPeakDates)].sort(),peakMultiplier,offPeakMultiplier,
+    ...(basis?{basis}:{}),...(dayMode?{dayMode}:{}),...(calendarId?{calendarId,missingCalendar:missingCalendar??'off_peak'}:{})};
+}
+
+function mappingTimePricing(raw:unknown,current:Mapping|undefined,metered:boolean,calendars:readonly PricingCalendarOption[]):Mapping['timePricing'] {
+  if(raw!==undefined&&(!raw||typeof raw!=='object'||Array.isArray(raw)||Object.keys(raw).some(key=>key!=='baseline'&&key!=='cost')))throw new BadRequestException('分时计价配置格式无效。');
+  const supplied=raw as Record<string,unknown>|undefined;
+  const rules:NonNullable<Mapping['timePricing']>={};
+  for(const target of ['baseline','cost'] as const){
+    const rule=supplied?.[target];
+    if(metered&&rule!=null)throw new BadRequestException('分时计价适用于按 Token 计费的模型。');
+    if(!metered&&rule!==null){
+      const resolved=rule===undefined?current?.timePricing?.[target]:timePricingRule(rule,calendars);
+      if(resolved)rules[target]=resolved;
+    }
+  }
+  return Object.keys(rules).length?rules:undefined;
+}
+
 function groupAmounts(mapping:Pick<Mapping,'meter'|'costPrice'|typeof tokenKeys[number]>|undefined,target:ServicePriceTarget):ServicePriceAmounts|undefined{
   if(!mapping)return;
   if(mapping.meter){
@@ -59,7 +108,7 @@ function groupAmounts(mapping:Pick<Mapping,'meter'|'costPrice'|typeof tokenKeys[
   return {inputPrice,outputPrice,cachedInputPrice};
 }
 
-export function mappingPrices(raw:Record<string,unknown>,current:Mapping|undefined,kind:ModelKind,yuanPerDollar?:number|null) {
+export function mappingPrices(raw:Record<string,unknown>,current:Mapping|undefined,kind:ModelKind,yuanPerDollar?:number|null,calendars:readonly PricingCalendarOption[]=[]) {
   const meter=meterPrice(raw.meter===undefined?current?.meter:raw.meter,kind);
   const suppliedCost=raw.costPrice===undefined?current?.costPrice:raw.costPrice;
   let costPrice:Mapping['costPrice']=null;
@@ -114,5 +163,7 @@ export function mappingPrices(raw:Record<string,unknown>,current:Mapping|undefin
       else result.costPrice=converted as NonNullable<Mapping['costPrice']>;
     }
   }
-  return {...result,originalPricing:Object.keys(originalPricing).length?originalPricing:undefined};
+  const timePricing=mappingTimePricing(raw.timePricing,current,!!meter,calendars);
+  if(timePricing?.baseline&&tokenKeys.some(key=>result[key]===null))throw new BadRequestException('启用分时计费前请填写完整的计费基准价。');
+  return {...result,timePricing,originalPricing:Object.keys(originalPricing).length?originalPricing:undefined};
 }

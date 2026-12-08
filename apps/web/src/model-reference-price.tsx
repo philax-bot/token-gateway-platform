@@ -112,6 +112,6 @@ export function serviceReferencePrice(quote:ModelReferencePrice|undefined,values
   return <div className="notice">
     <ReferencePriceDetails quote={quote}/>
     {quote.unit!==values[`unit:${definitionId}`]?<p>参考价与服务计价单位不同，请按服务单位手动填写。</p>:
-      quote.conditions&&<p>服务使用固定价格，请先核对报价适用条件。</p>}
+      quote.conditions&&<p>请核对报价适用条件后填写服务单价。</p>}
   </div>;
 }

@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import type { AdmissionScope, AdmissionSnapshot, AuthorizeRequest, PriceSnapshot, ReasonCode, RoutingCandidate, RequestLimitDiagnostic, UsageLimits } from '@ai-gateway/contracts';
 import { businessDenial } from '../platform/domain';
 import type {AdmissionWorkspace} from './admission-policy-lock';
-import {capacityTracked,capacityKeyFor,capacityPoolScopeId,effectiveUsageLimits,modelProviders,sharedCapacityLimits} from '@ai-gateway/contracts';
+import {capacityTracked,capacityKeyFor,capacityPoolScopeId,effectiveUsageLimits,modelProviders,pricingWindow,sharedCapacityLimits,type PublishedPricingCalendar,type TimePricing} from '@ai-gateway/contracts';
 
 export const LEGACY_RESERVATION_AMOUNT=0.02;
 /** Initial reservation only; never used as a generation limit. Models may override it. */
@@ -37,6 +37,21 @@ function priceUnits(price:number):bigint {
   if(!Number.isFinite(price)||price<0||price>1e9||Math.abs(price*1e6-Math.round(price*1e6))>0.001)throw new BadRequestException('prices support up to six decimals per million tokens');
   return BigInt(Math.round(price*1e6));
 }
+
+type TokenPrices=NonNullable<PriceSnapshot['billing']>['base'];
+
+export function timedTokenPrices(base:TokenPrices,multiplier:number,rule:TimePricing|undefined,at:Date,calendars?:readonly PublishedPricingCalendar[]){
+  const window=rule?pricingWindow(rule,at,calendars):undefined;
+  if(window?.unavailable)return null;
+  const timeMultiplier=window?.multiplier??1;
+  return {
+    inputPrice:base.inputPrice*multiplier*timeMultiplier,
+    outputPrice:base.outputPrice*multiplier*timeMultiplier,
+    cachedInputPrice:base.cachedInputPrice*multiplier*timeMultiplier,
+    billing:{base,multiplier,...(window?{timeMultiplier}:{})},
+    ...(window?{pricingWindow:{band:window.band,timeZone:window.timeZone,calendarVersion:window.calendarVersion,calendarMissing:window.calendarMissing}}:{}),
+  };
+}
 /** Round once, upwards, at the complete request amount in micro-CNY. */
 export function costForUsage(price:PriceSnapshot,inputTokens:number,outputTokens:number,cachedInputTokens=0,metered?:import('@ai-gateway/contracts').MeteredUsage):number {
   if(price.meter){
@@ -49,14 +64,15 @@ export function costForUsage(price:PriceSnapshot,inputTokens:number,outputTokens
   }
   if(![inputTokens,outputTokens,cachedInputTokens].every(n=>Number.isSafeInteger(n)&&n>=0)||cachedInputTokens>inputTokens)throw new BadRequestException('invalid upstream usage');
   const basis=price.billing?.base??price,multiplier=price.billing?.multiplier??1;
-  const numerator=(BigInt(inputTokens-cachedInputTokens)*priceUnits(basis.inputPrice)+BigInt(outputTokens)*priceUnits(basis.outputPrice)+BigInt(cachedInputTokens)*priceUnits(basis.cachedInputPrice))*priceUnits(multiplier);
-  const denominator=1000000000000n;
+  const timeMultiplier=price.billing?.timeMultiplier??1;
+  const numerator=(BigInt(inputTokens-cachedInputTokens)*priceUnits(basis.inputPrice)+BigInt(outputTokens)*priceUnits(basis.outputPrice)+BigInt(cachedInputTokens)*priceUnits(basis.cachedInputPrice))*priceUnits(multiplier)*priceUnits(timeMultiplier);
+  const denominator=1000000000000000000n;
   const micros=(numerator+denominator-1n)/denominator;
   if(micros>BigInt(Number.MAX_SAFE_INTEGER))throw new BadRequestException('request price exceeds supported money precision');
   return Number(micros)/1e6;
 }
 
-function admissionForServiceBatch(state:AdmissionWorkspace|undefined,input:AuthorizeRequest,batch:BatchScope,managedQuote=false,serviceId?:string,simulationPoolId?:string):AdmissionResult {
+function admissionForServiceBatch(state:AdmissionWorkspace|undefined,input:AuthorizeRequest,batch:BatchScope,at:Date,managedQuote=false,serviceId?:string,simulationPoolId?:string):AdmissionResult {
   const key=state?.keys.find(k=>k.credentialId===input.identity.credentialId);
   if(!state||(!key&&!managedQuote))return {admission:legacyAdmission()};
   if(batch.sourceId!==input.identity.subjectId||batch.purpose!==input.purpose||batch.projectId!==(input.identity.projectId??null))return {reason:'model_not_open'};
@@ -98,7 +114,10 @@ function admissionForServiceBatch(state:AdmissionWorkspace|undefined,input:Autho
     const versionBasis:unknown[]=[pool.id,definition.id,mapping.inputPrice,mapping.outputPrice,mapping.cachedInputPrice];
     if(multiplier!==1)versionBasis.push('multiplier-v1',multiplier);
     if(mapping.meter)versionBasis.push(mapping.meter.unit,mapping.meter.price);
-    price={...(mapping.meter?{meter:{unit:mapping.meter.unit,price:mapping.meter.price,multiplier}}:{}),version:createHash('sha256').update(JSON.stringify(versionBasis)).digest('hex').slice(0,24),currency:'CNY',unit:mapping.meter?.unit??'per_million_tokens',inputPrice:base.inputPrice*multiplier,outputPrice:base.outputPrice*multiplier,cachedInputPrice:base.cachedInputPrice*multiplier,billing:{base,multiplier}};
+    const tokenPrices=timedTokenPrices(base,multiplier,mapping.meter?undefined:mapping.timePricing?.baseline,at,state.pricingCalendars);
+    if(!tokenPrices)return {reason:'price_unconfigured'};
+    if(tokenPrices.pricingWindow)versionBasis.push('time-pricing-v1',service.id,mapping.timePricing!.baseline,tokenPrices.pricingWindow.band,...(tokenPrices.pricingWindow.calendarVersion?[tokenPrices.pricingWindow.calendarVersion]:[]));
+    price={...(mapping.meter?{meter:{unit:mapping.meter.unit,price:mapping.meter.price,multiplier}}:{}),version:createHash('sha256').update(JSON.stringify(versionBasis)).digest('hex').slice(0,24),currency:'CNY',unit:mapping.meter?.unit??'per_million_tokens',...tokenPrices};
   }catch{return {reason:'price_unconfigured'};}
   if(input.expectedPriceVersion&&input.expectedPriceVersion!==price.version)return {reason:'policy_stale'};
   const defaults=state.settings.limits;
@@ -142,12 +161,22 @@ function admissionForServiceBatch(state:AdmissionWorkspace|undefined,input:Autho
   const requested=input.modelProtocol??'chat';if(!['chat','responses','messages'].includes(requested))throw new BadRequestException('unsupported model protocol');
   const native=requested==='chat'||service.protocolCapabilities?.configVersion===service.configVersion&&service.protocolCapabilities.mappings[definition.id]?.[requested]?.status==='supported';
   const attributionOrganizationId=input.identity.subjectType==='application'?state.applications.find(app=>app.id===input.identity.subjectId)?.organizationId:state.members.find(member=>member.id===input.identity.subjectId)?.organizationId;
-  const costPrice=mapping.meter?mapping.meter.costPrice===undefined||mapping.meter.costPrice===null?null:{...price,billing:undefined,inputPrice:0,outputPrice:0,cachedInputPrice:0,meter:{unit:mapping.meter.unit,price:mapping.meter.costPrice,multiplier:1}}:mapping.costPrice?{...mapping.costPrice,version:createHash('sha256').update(JSON.stringify([service.id,definition.id,mapping.costPrice])).digest('hex').slice(0,24),currency:'CNY' as const,unit:'per_million_tokens' as const}:null;
+  let costPrice:PriceSnapshot|null=null;
+  if(mapping.meter?.costPrice!=null){
+    costPrice={...price,billing:undefined,inputPrice:0,outputPrice:0,cachedInputPrice:0,meter:{unit:mapping.meter.unit,price:mapping.meter.costPrice,multiplier:1}};
+  }else if(!mapping.meter&&mapping.costPrice){
+    const rule=mapping.timePricing?.cost;
+    const tokenPrices=rule?timedTokenPrices(mapping.costPrice,1,rule,at,state.pricingCalendars):mapping.costPrice;
+    if(tokenPrices){
+      const versionBasis=[service.id,definition.id,mapping.costPrice,...(rule?[rule,tokenPrices]:[])];
+      costPrice={...tokenPrices,version:createHash('sha256').update(JSON.stringify(versionBasis)).digest('hex').slice(0,24),currency:'CNY',unit:'per_million_tokens'};
+    }
+  }
   return {admission:{callbackChannelId:input.purpose==='application'?state.applications.find(app=>app.id===input.identity.subjectId)?.completionChannelId??null:null,...(mapping.meter?{meterEstimate:{unit:mapping.meter.unit,quantity:estimatedUnits!}}:{}),costPrice,estimate,attributionOrganizationId,...(input.modelProtocol?{protocol:{requested,upstream:native?requested:'chat',mode:native?'native' as const:'adapted' as const}}:{}),kind:'configured',route:{serviceId:service.id,poolId:pool.id,definitionId:definition.id,baseUrl:service.baseUrl,kind,adapter:provider.adapter,videoCancellation:service.videoCancellation,modalityPaths:service.modalityPaths,audit:{serviceName:service.name,poolName:pool.name,configVersion:service.configVersion,endpoint:new URL(service.baseUrl).origin+new URL(service.baseUrl).pathname},protocolPaths:service.protocolPaths,protocols:service.protocolCapabilities?.configVersion===service.configVersion?service.protocolCapabilities.mappings[definition.id]:undefined,upstreamModel:mapping.upstreamModel,credentialRef:service.credentialRef,...(managed?{credential:{id:managed.id,version:managed.currentVersion}}:{}),...(maxOutputTokens===undefined?{}:{maxOutputTokens})},price,reservedAmount,estimatedTokens:estimatedInputTokens+outputTokens,scopes}};
 }
 
 /** Stable per-request distribution; replay keeps its reserved route and does not consume another slot. */
-export function admissionOptionsForBatch(state:AdmissionWorkspace|undefined,input:AuthorizeRequest,batch:BatchScope,managedQuote=false):AdmissionResult[]{
+export function admissionOptionsForBatch(state:AdmissionWorkspace|undefined,input:AuthorizeRequest,batch:BatchScope,managedQuote=false,at=new Date()):AdmissionResult[]{
   const range=input.purpose==='personal'?state?.entitlements.find(e=>e.id===batch.entitlementId)?.range
     :input.purpose==='project'?state?.projects.find(p=>p.id===input.identity.projectId)?.range
     :state?.applications.find(a=>a.id===input.identity.subjectId)?.range;
@@ -155,8 +184,8 @@ export function admissionOptionsForBatch(state:AdmissionWorkspace|undefined,inpu
   const serviceIds=[...new Set(state?.pools.find(p=>p.id===range?.poolId)?.entries.filter(e=>e.definitionId===definition?.id&&e.open).map(e=>e.serviceId)??[])];
   const rank=(id:string)=>createHash('sha256').update(`${input.requestId}:${id}`).digest('hex');
   serviceIds.sort((a,b)=>rank(a).localeCompare(rank(b)));
-  if(!serviceIds.length)return [admissionForServiceBatch(state,input,batch,managedQuote)];
-  const options=serviceIds.map(id=>admissionForServiceBatch(state,input,batch,managedQuote,id));
+  if(!serviceIds.length)return [admissionForServiceBatch(state,input,batch,at,managedQuote)];
+  const options=serviceIds.map(id=>admissionForServiceBatch(state,input,batch,at,managedQuote,id));
   const exclusions=routingExclusions(state,range?.poolId,definition?.id,serviceIds.map((id,index)=>({id,result:options[index]})));
   const allowed=options.filter(option=>option.admission);
   for(const option of allowed)option.admission!.routing={strategy:state?.pools.find(pool=>pool.id===range?.poolId)?.routing?.strategy??'stable',candidateCount:serviceIds.length,candidates:exclusions};
@@ -186,7 +215,8 @@ export function poolSimulationOptions(state:AdmissionWorkspace,input:AuthorizeRe
   const pool=state.pools.find(item=>item.id===poolId);
   const serviceIds=[...new Set(pool?.entries.filter(entry=>entry.definitionId===definition?.id&&entry.open).map(entry=>entry.serviceId)??[])];
   serviceIds.sort((a,b)=>createHash('sha256').update(`${input.requestId}:${a}`).digest('hex').localeCompare(createHash('sha256').update(`${input.requestId}:${b}`).digest('hex')));
-  const options=serviceIds.map(id=>({id,result:admissionForServiceBatch(state,input,{sourceId:input.identity.subjectId,purpose:input.purpose,projectId:null},true,id,poolId)}));
+  const at=new Date();
+  const options=serviceIds.map(id=>({id,result:admissionForServiceBatch(state,input,{sourceId:input.identity.subjectId,purpose:input.purpose,projectId:null},at,true,id,poolId)}));
   const exclusions=routingExclusions(state,poolId,definition?.id,options);
   const allowed=options.filter(option=>option.result.admission).map(option=>option.result);
   for(const option of allowed)option.admission!.routing={strategy:pool?.routing?.strategy??'stable',candidateCount:serviceIds.length,candidates:exclusions};

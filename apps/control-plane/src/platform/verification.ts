@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
-import type { PriceSnapshot, VerificationCost, VerificationMappingSnapshot, VerificationMappingResult,ModelProtocol } from '@ai-gateway/contracts';
+import type { PriceSnapshot, VerificationCost, VerificationMappingSnapshot, VerificationMappingResult,ModelProtocol,ServiceModel,PublishedPricingCalendar } from '@ai-gateway/contracts';
 import { extractUpstreamUsage,extractProtocolUsage,readUpstreamRequestId, shouldRetryConnect } from '@ai-gateway/contracts';
-import { costForUsage } from '../store/admission';
+import { costForUsage,timedTokenPrices } from '../store/admission';
 
 /** Verification waits for a real model answer; the 5s default was below a normal connect+reasoning latency. */
 const DEFAULT_VERIFICATION_TIMEOUT_MS = 20000;
@@ -29,6 +29,7 @@ export async function fetchVerifiedUpstream(url: string, init: RequestInit): Pro
 }
 
 export interface VerificationMappingInput {
+  timePricing?:ServiceModel['timePricing'];
   kind?:import('@ai-gateway/contracts').ModelKind;
   costPrice?: {inputPrice:number;outputPrice:number;cachedInputPrice:number}|null;
   definitionId: string;
@@ -97,16 +98,17 @@ export async function probeProtocol(protocol:ModelProtocol,url:string,model:stri
 }
 
 /** Diagnostic pricing reuses the admission price shape, with its own version marker. */
-export function verificationPrice(serviceId: string, configVersion: number, mapping: VerificationMappingInput): PriceSnapshot | null {
+export function verificationPrice(serviceId: string, configVersion: number, mapping: VerificationMappingInput,calendars?:readonly PublishedPricingCalendar[]): PriceSnapshot | null {
   const cost=mapping.costPrice;
   if (!cost||[cost.inputPrice,cost.outputPrice,cost.cachedInputPrice].some(value => typeof value !== 'number' || !Number.isFinite(value) || value < 0)) return null;
+  const rule=mapping.timePricing?.cost;
+  const rates=rule?timedTokenPrices(cost,1,rule,new Date(),calendars):cost;
+  if(!rates)return null;
   return {
-    version: createHash('sha256').update(JSON.stringify([serviceId, configVersion, mapping.definitionId, mapping.upstreamModel, cost, 'verification-cost-v1'])).digest('hex').slice(0, 24),
+    version: createHash('sha256').update(JSON.stringify([serviceId, configVersion, mapping.definitionId, mapping.upstreamModel, cost, 'verification-cost-v1',...(rule?[rule,rates]:[])])).digest('hex').slice(0, 24),
     currency: 'CNY',
     unit: 'per_million_tokens',
-    inputPrice: cost.inputPrice,
-    outputPrice: cost.outputPrice,
-    cachedInputPrice: cost.cachedInputPrice,
+    ...rates,
   };
 }
 

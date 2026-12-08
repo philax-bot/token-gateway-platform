@@ -28,6 +28,7 @@ describe('composable operations responsibilities',()=>{
     await execute(actor,command('save.service',{...service,name:'技术配置',mappings:service.mappings.map(({definitionId,upstreamModel,limits})=>({definitionId,upstreamModel,limits}))}));
     expect((await repository.read()).services[0].mappings[0]).toMatchObject(service.mappings[0]);
     await expect(platform.preview(actor,command('save.service',{...service,mappings:service.mappings.map(m=>({...m,inputPrice:123}))}))).rejects.toMatchObject({status:403});
+    await expect(platform.preview(actor,command('save.service',{...service,mappings:service.mappings.map(m=>({...m,timePricing:{cost:null}}))}))).rejects.toMatchObject({status:403});
     await expect(platform.preview(actor,command('pricing.update',{definitionId:state.definitions[0].id,billingMultiplier:3}))).rejects.toMatchObject({status:403});
     const snapshot=billingView(await platform.snapshot(actor),false,true);
     expect(snapshot.services[0].baseUrl).toBe(service.baseUrl);

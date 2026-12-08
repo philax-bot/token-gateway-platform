@@ -231,11 +231,12 @@ export class DemoStore implements ControlPlaneStore {
     let candidateReason:AuthorizeResponse['reasonCode']='no_quota';
     let candidateLimits:AuthorizeResponse['requestLimits'];
     const routingAt=Date.now(),windowStart=Math.floor(routingAt/60000)*60000;
+    const pricingAt=new Date(routingAt);
     let limitedAdmission:AdmissionSnapshot|undefined;
     let limitation:AuthorizeResponse['capacity'];
     const choices:{batch:QuotaBatch;admission:AdmissionSnapshot}[]=[];
     for(const candidate of batches){
-      for(const quote of admissionOptionsForBatch(workspace,input,candidate)){
+      for(const quote of admissionOptionsForBatch(workspace,input,candidate,false,pricingAt)){
         if(quote.reason){candidateReason=quote.reason;candidateLimits=quote.requestLimits;continue;}
         eligible++;choices.push({batch:candidate,admission:quote.admission});
       }
