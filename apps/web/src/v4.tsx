@@ -84,7 +84,7 @@ export function V4Sidebar({ workspaceName, isOps, page, primary, secondary, mode
     </button>;
   };
   const modal = !!drawer && open;
-  const designNote = mode === 'beacon' ? '信标版审核界面' : '蓝灰版审核界面';
+  const designNote = mode === 'lexen' ? '青蓝界面' : mode === 'beacon' ? '信标版审核界面' : '蓝灰版审核界面';
   return <aside id="v4-sidebar" className={`v4-sidebar ${open ? 'open' : ''}`} aria-label="主菜单" role={modal ? 'dialog' : undefined} aria-modal={modal || undefined}>
     <div className="v4-side-top">
       <div className="v4-context">

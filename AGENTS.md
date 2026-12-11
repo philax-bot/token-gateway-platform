@@ -2,7 +2,8 @@
 
 ## Local development
 
-- Daily startup is `pnpm dev` from the repository root; use `http://localhost:5176/`.
+- Daily startup is `pnpm dev` from the repository root; use `http://localhost:5176/` for the current app and `http://localhost:5177/` for the Lexen review entry.
+- The same command also builds and serves `apps/web-lexen` (new shell, pages still migrating) on web port + 1. It shares the control plane through its own Vite `/api` proxy, so it adds no CORS origin and no second session. It is not a seventh `data-ui` theme and must not import from `apps/web` source.
 - It resumes the existing PostgreSQL workspace in `.runtime/review-postgres.json`, starts all four services, and serves Web with Vite hot reload. Restart the same command after backend or shared-contract edits.
 - Do not introduce another daily launcher, parallel memory workspace, or separate service commands. `check:*` scripts remain isolated verification tools.
 - Preserve existing development data and upstream opt-in settings. Do not delete the state file/schema to resolve startup failures.
@@ -11,6 +12,7 @@
 
 Before changing anything under `apps/web`, read:
 
+0. [Signal Atlas 青蓝界面](docs/product/signal-atlas-lexen-v1.md) — the separate `apps/web-lexen` entry (new shell, migrating pages). Its components and rules still follow the contract below.
 1. [组件选型与样式契约](docs/product/ui-component-contract-v1.md) — mandatory. It defines which component to use, its anatomy, states and anti-patterns.
 2. [Signal Atlas 日光界面说明](docs/product/signal-atlas-v2-signal-desk.md) — current shell, layouts and verification status.
 3. [UI 与 AI Coding 约束](docs/product/token-operations-ui-coding-guidelines-v0.1.md) — product-wide interaction rules.
@@ -23,7 +25,7 @@ Non-negotiable:
 - Every date and date-time field uses `DateField` (`Field type="date"` / `type="datetime"` in forms, the component directly in filter bars). Never `<input type="date">`, `<input type="datetime-local">`, three year/month/day selects, or a page-local calendar.
 - Password, passphrase and secret entry fields use `PasswordInput`, masked by default with a reveal toggle. The read-only API key issuance receipt displays the new key once as selectable text.
 - Reuse `Field`, `DateField`, `PasswordInput`, `MultiSelect`, `Modal`, `EditorDialog`, `Table`, `Status`, `DetailGroup`, the person-list pattern, the filter-bar pattern, the stat-strip pattern, the task-hero pattern and the quota-ribbon pattern. Do not invent a one-off visual component.
-- A new visual language is a theme layer, not a rewrite: add a `design-vN.css` scoped to `html[data-ui="..."]` and switch the shell through `ui-mode.ts`. Do not restructure pages, and do not import anything from `docs/design-reference/**` (read-only reference, never in the bundle).
+- A new visual language is a theme layer, not a rewrite: add a `design-vN.css` scoped to `html[data-ui="..."]` and switch the shell through `ui-mode.ts`. Do not restructure pages, and do not import anything from `docs/design-reference/**` (read-only reference, never in the bundle). The deliberate exception is `apps/web-lexen`, which is a separate entry with its own shell and CSS; it must keep the same session, permissions and data as `apps/web` and must not be folded into `ui-mode.ts`.
 - `design-v4.css` is shared by two shells (`azure`, `beacon`), so its rules must not be left unscoped when they override an active-state child: `.v4-tab.active .v4-tab-select` (three classes) silently outranks a theme's `html[data-ui="beacon"] .v4-tab-select` (two classes plus an attribute). Scope such shared rules to `html[data-ui="azure"]` and give the theme its own equivalent — do not settle it with a specificity guess.
 - Component theme CSS must not set `display` on bare `label` selectors: row components (`.person-row`, `.plan-choice`, `.key-check`) are `<label>` elements that need their own layout.
 - One `.primary` per task area. Dangerous actions use `.danger-button` plus impact/confirmation.

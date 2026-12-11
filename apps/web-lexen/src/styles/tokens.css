@@ -1,0 +1,68 @@
+/* Signal Atlas 青蓝（Lexen）· design tokens
+   参考件 mczp-lexen-agent 的取值：淡蓝纸面 + 藏青骨架 + 青绿点缀。
+   所有页面只使用这里的变量，不在组件里写字面色值。 */
+:root {
+  color-scheme: light;
+
+  --font: "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
+  --font-display: "Segoe UI Variable Display", "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  --mono: "SFMono-Regular", "JetBrains Mono", "Cascadia Mono", Consolas, "Courier New", monospace;
+
+  --ink: #0b1736;
+  --ink-2: #16233f;
+  --ink-3: #243553;
+  --text: #2b3a56;
+  --muted: #64718a;
+  --muted-2: #8b96ab;
+
+  --line: #e7ecf6;
+  --line-2: #dbe4f2;
+  --line-3: #c9d6ea;
+
+  --bg: #f7faff;
+  --bg-2: #eef4fd;
+  --white: #fff;
+
+  --navy: #14336e;
+  --navy-2: #1c4ba6;
+  --navy-3: #0a1830;
+  --blue: #2a5cd6;
+  --blue-2: #2b6ef5;
+  --blue-3: #1d4ed8;
+  --blue-soft: #eef3fd;
+  --blue-soft-2: #e4edfd;
+  --teal: #05d8c5;
+  --teal-deep: #04b7a7;
+  --teal-ink: #0a6b66;
+  --teal-soft: rgb(5 216 197 / 13%);
+
+  --ok: #1a9a63;
+  --ok-ink: #0f7a4d;
+  --ok-soft: #e7f7ef;
+  --warn: #b3760a;
+  --warn-ink: #8a5a12;
+  --warn-soft: #fdf3e0;
+  --bad: #d63b3b;
+  --bad-ink: #b42318;
+  --bad-soft: #fdecec;
+
+  --r-s: 9px;
+  --r: 13px;
+  --r-l: 16px;
+  --r-xl: 20px;
+  --r-hero: 26px;
+
+  --shadow-card: 0 8px 24px rgb(21 42 82 / 6%), 0 1px 2px rgb(21 42 82 / 4%);
+  --shadow-raise: 0 22px 40px -24px rgb(11 23 54 / 50%), 0 2px 4px rgb(11 23 54 / 5%);
+  --shadow-pop: 0 22px 56px rgb(15 32 64 / 18%);
+  --shadow-btn: 0 8px 18px rgb(43 110 245 / 28%);
+  --focus: 0 0 0 3px rgb(43 110 245 / 22%);
+
+  --ease: cubic-bezier(.2, .8, .3, 1);
+
+  --rail-w: 64px;
+  --top-h: 56px;
+  --subnav-w: 208px;
+  --page-max: 1400px;
+  --page-pad: 30px;
+}

@@ -7,6 +7,7 @@ import './design-v2.css';
 import './design-v3.css';
 import './design-v4.css';
 import './design-v5.css';
+import './design-v6.css';
 import './analytics.css';
 import './workflow.css';
 import './model-discovery.css';

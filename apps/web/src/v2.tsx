@@ -56,6 +56,7 @@ export function SignalMark() {
 const designLabels: Record<UiDesign, { label: string; title: string }> = {
   azure: { label: '蓝灰', title: '切换到蓝灰版审核界面（左栏 + 标签页，新版设计与组件）' },
   beacon: { label: '信标', title: '切换到 Beacon 信标版（暖白画布 + 深墨主卡）' },
+  lexen: { label: '青蓝', title: '切换到青蓝界面（藏青与青绿）' },
   sidebar: { label: '左栏', title: '切换到左栏主菜单 + 顶部标签页' },
   next: { label: '顶栏', title: '切换到顶部导航界面' },
   classic: { label: '经典', title: '切换到经典深色界面' },

@@ -61,8 +61,8 @@ async function build(){
     const command=script?process.execPath:cmd?(process.env.ComSpec??'cmd.exe'):executable,args=script?[executable,...tasks]:cmd?['/d','/s','/c',`pnpm ${tasks.join(' ')}`]:tasks;
     await complete(spawn(command,args,{cwd:root,env,windowsHide:true,stdio:'inherit'}));
   }
-  if(!prebuilt)await pnpm(['-r','--filter','!@ai-gateway/web','build']);
-  await pnpm(['--filter','@ai-gateway/web','typecheck']);
+  if(!prebuilt)await pnpm(['-r','--filter','!@ai-gateway/web','--filter','!@ai-gateway/web-lexen','build']);
+  await pnpm(['--filter','@ai-gateway/web','--filter','@ai-gateway/web-lexen','typecheck']);
   if(development)return;
   // Each workspace builds its own environment-bound assets; simultaneous reviews
   // must not copy another workspace's URLs or storage banner from shared dist.
@@ -120,8 +120,20 @@ try{
     await writeFile(resolve(directory,'business-demo.json'),JSON.stringify(demo,null,2));
     console.log('内部演示账号 demo-ops / demo-lin / demo-manager / demo-app；初始口令 Demo-local-2026!；脚本见 docs/BUSINESS-DEMO.md');
   }
-  const web=start('apps/web/node_modules/vite/bin/vite.js',development?['--host','127.0.0.1','--port',String(ports.web),'--strictPort']:['preview','--host','127.0.0.1','--port',String(ports.web),'--strictPort','--outDir',resolve(directory,'web')],development?{VITE_CONTROL_PLANE_URL:url('control'),VITE_GATEWAY_URL:url('gateway'),VITE_REVIEW_MODE:'true',VITE_REVIEW_STORAGE:'postgres'}:{},resolve(root,'apps/web'));await waitFor(url('web'),web);ready=true;
+  const web=start('apps/web/node_modules/vite/bin/vite.js',development?['--host','127.0.0.1','--port',String(ports.web),'--strictPort']:['preview','--host','127.0.0.1','--port',String(ports.web),'--strictPort','--outDir',resolve(directory,'web')],development?{VITE_CONTROL_PLANE_URL:url('control'),VITE_GATEWAY_URL:url('gateway'),VITE_REVIEW_MODE:'true',VITE_REVIEW_STORAGE:'postgres'}:{},resolve(root,'apps/web'));await waitFor(url('web'),web);
+  // The Lexen review entry runs beside the current app on webPort+1. It talks to the
+  // same control plane through its own Vite proxy, so no extra CORS origin or cookie
+  // change is involved. Only development starts it: the review build keeps one entry.
+  let lexenUrl='';
+  if(development){
+    const lexen=ports.web+1;
+    if(new Set([ports.web,ports.control,ports.gateway,ports.model]).has(lexen))throw new Error('青蓝入口端口与其它审查端口冲突');
+    await checkPort(lexen);
+    const lexenWeb=start('apps/web-lexen/node_modules/vite/bin/vite.js',['--host','127.0.0.1','--port',String(lexen),'--strictPort'],{VITE_CONTROL_PLANE_PROXY_TARGET:url('control'),VITE_GATEWAY_URL:url('gateway'),VITE_LEGACY_WEB_URL:url('web')},resolve(root,'apps/web-lexen'));
+    lexenUrl=`http://${hostname}:${lexen}`;await waitFor(lexenUrl,lexenWeb);
+  }
+  ready=true;
   if(development)console.log('本地开发：pnpm dev；前端热更新，后端改动后 Ctrl+C 并重新运行 pnpm dev。');
   process.send?.({type:'review-ready',pids:children.filter(child=>child.exitCode===null&&child.signalCode===null).map(child=>child.pid)});
-  console.log(`\n人工审查入口：${url('web')}\n初始审查账号密码：${password}\n${accounts.map(a=>`${a.login}  ${a.name}  ${a.role}`).join('\n')}\n审查清单：docs/MANUAL-REVIEW.md\n外部模型连接验证：${allowUpstreamValidation?'已开启':'未开启（在根 .env 设置 REVIEW_ALLOW_UPSTREAM_VALIDATION=true 可开启）'}\n外部模型调用：${allowUpstreamRequests?'已开启':'未开启（在根 .env 设置 REVIEW_ALLOW_UPSTREAM_REQUESTS=true 可开启）'}\n${persistent?'按 Ctrl+C 停止；审查数据和日记保留，下次用同一命令继续。':'按 Ctrl+C 停止；重启清空本次业务操作。'}运行目录：${directory}${persistentState?'\n审查状态文件：'+persistentState.stateFile:''}`);
+  console.log(`\n人工审查入口：${url('web')}\n青蓝界面入口：${lexenUrl||'（生产审查构建未启动独立入口）'}\n初始审查账号密码：${password}\n${accounts.map(a=>`${a.login}  ${a.name}  ${a.role}`).join('\n')}\n审查清单：docs/MANUAL-REVIEW.md\n外部模型连接验证：${allowUpstreamValidation?'已开启':'未开启（在根 .env 设置 REVIEW_ALLOW_UPSTREAM_VALIDATION=true 可开启）'}\n外部模型调用：${allowUpstreamRequests?'已开启':'未开启（在根 .env 设置 REVIEW_ALLOW_UPSTREAM_REQUESTS=true 可开启）'}\n${persistent?'按 Ctrl+C 停止；审查数据和日记保留，下次用同一命令继续。':'按 Ctrl+C 停止；重启清空本次业务操作。'}运行目录：${directory}${persistentState?'\n审查状态文件：'+persistentState.stateFile:''}`);
 }catch(error){console.error(error instanceof Error?error.message:error);await stop(1);}

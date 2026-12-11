@@ -6,7 +6,7 @@
     <title>Signal Atlas · AI 资源运营平台</title>
     <script>
       (function () {
-        var known = ['azure', 'beacon', 'sidebar', 'next', 'classic'];
+        var known = ['azure', 'beacon', 'lexen', 'sidebar', 'next', 'classic'];
         var mode = 'beacon';
         try {
           var requested = new URLSearchParams(window.location.search).get('ui');
@@ -16,8 +16,8 @@
             if (known.indexOf(stored) >= 0) mode = stored;
           }
         } catch (error) {}
-        document.documentElement.dataset.ui = mode === 'classic' ? 'classic' : mode === 'azure' ? 'azure' : mode === 'beacon' ? 'beacon' : 'next';
-        document.documentElement.dataset.layout = mode === 'azure' || mode === 'beacon' ? 'sidebar' : mode;
+        document.documentElement.dataset.ui = mode === 'sidebar' ? 'next' : mode;
+        document.documentElement.dataset.layout = mode === 'azure' || mode === 'beacon' || mode === 'lexen' ? 'sidebar' : mode;
       })();
     </script>
   </head>

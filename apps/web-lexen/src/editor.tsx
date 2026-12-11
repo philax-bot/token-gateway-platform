@@ -1,0 +1,139 @@
+import { useId, useState, type ReactNode } from 'react';
+import { DateField } from './date-field';
+import { MultiSelect, type Option } from './multi-select';
+import { PersonField } from './person-picker';
+import { PasswordInput, Modal } from './ui';
+import type { PersonQuery } from './api';
+
+export type FieldSpec = {
+  key: string;
+  label: string;
+  type?: 'text' | 'number' | 'textarea' | 'select' | 'date' | 'datetime' | 'multiple' | 'person' | 'password' | 'choice';
+  required?: boolean;
+  disabled?: boolean;
+  options?: Option[];
+  help?: string;
+  placeholder?: string;
+  min?: number;
+  max?: number;
+  step?: string;
+  full?: boolean;
+  personScope?: PersonQuery['scope'];
+  projectId?: string;
+  multiplePeople?: boolean;
+  show?: (values: FormValues) => boolean;
+  onChange?: (value: string | string[], values: FormValues) => Partial<FormValues> | void;
+};
+export type FormValues = Record<string, string | string[]>;
+
+export function EditorDialog({ title, fields, initial, submitLabel = '保存', submitTone = 'primary', note, onSubmit, onClose, wide }: {
+  title: string; fields: FieldSpec[] | ((values: FormValues) => FieldSpec[]); initial: FormValues;
+  submitLabel?: string; submitTone?: 'primary' | 'danger'; note?: ReactNode;
+  onSubmit: (values: FormValues) => Promise<unknown> | unknown; onClose: () => void; wide?: boolean;
+}) {
+  const formId = useId();
+  const [values, setValues] = useState<FormValues>(initial);
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const current = (key: string) => values[key] ?? '';
+  const allFields = typeof fields === 'function' ? fields(values) : fields;
+  const visible = allFields.filter(field => !field.show || field.show(values));
+
+  const setValue = (field: FieldSpec, value: string | string[]) => {
+    setValues(previous => {
+      const next: FormValues = { ...previous, [field.key]: value };
+      const patch = field.onChange?.(value, next);
+      if (patch) {
+        for (const [k, v] of Object.entries(patch)) {
+          if (v !== undefined) next[k] = v;
+        }
+      }
+      return next;
+    });
+    setErrors(previous => ({ ...previous, [field.key]: '' }));
+  };
+
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    const nextErrors: Record<string, string> = {};
+    for (const field of visible) {
+      const value = values[field.key];
+      if (field.required && (value === undefined || value === '' || (Array.isArray(value) && value.length === 0))) {
+        nextErrors[field.key] = `请填写${field.label}`;
+      }
+    }
+    setErrors(nextErrors);
+    if (Object.keys(nextErrors).length) return;
+    setBusy(true); setError('');
+    try {
+      await onSubmit(values);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : '保存失败，请重试。');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <Modal title={title} onClose={onClose} wide={wide} footer={
+    <>
+      <span className="foot-note">{note ?? '保存前会再核对一次权限与影响。'}</span>
+      <div className="foot-actions">
+        <button type="button" className="btn" onClick={onClose} disabled={busy}>取消</button>
+        <button type="submit" form={formId} className={`btn ${submitTone === 'danger' ? 'btn-danger' : 'btn-primary'}`} disabled={busy}>
+          {busy ? '正在处理…' : submitLabel}
+        </button>
+      </div>
+    </>
+  }>
+    <form id={formId} className="editor-grid" onSubmit={event => void submit(event)}>
+      {!visible.length && <p className="secondary">没有可填写的字段。</p>}
+      {visible.map(field => {
+        const value = current(field.key);
+        const fieldError = errors[field.key];
+        const fieldId = `${formId}-${field.key}`;
+        const describedBy = fieldError ? `${fieldId}-error` : field.help ? `${fieldId}-help` : undefined;
+        const full = field.full ?? (['textarea', 'date', 'datetime', 'multiple', 'person', 'choice'].includes(field.type ?? 'text'));
+        return <div className={`field ${full ? 'is-full' : ''}`} key={field.key}>
+          <label className="label" htmlFor={fieldId}>{field.label}{field.required && <span className="req" aria-hidden="true">*</span>}</label>
+          {field.type === 'textarea' && <textarea id={fieldId} className={`textarea ${fieldError ? 'is-invalid' : ''}`} value={String(value)}
+            placeholder={field.placeholder} disabled={field.disabled} aria-invalid={fieldError ? true : undefined} aria-describedby={describedBy}
+            onChange={event => setValue(field, event.target.value)} />}
+          {field.type === 'select' && <select id={fieldId} className={`select ${fieldError ? 'is-invalid' : ''}`} value={String(value)}
+            disabled={field.disabled} aria-invalid={fieldError ? true : undefined} aria-describedby={describedBy}
+            onChange={event => setValue(field, event.target.value)}>
+            <option value="">请选择</option>
+            {field.options?.map(option => <option key={option.value} value={option.value} disabled={option.disabled}>{option.label}</option>)}
+          </select>}
+          {field.type === 'multiple' && <MultiSelect id={fieldId} options={field.options ?? []}
+            value={Array.isArray(value) ? value : []} onChange={next => setValue(field, next)}
+            required={field.required} invalid={!!fieldError} disabled={field.disabled} describedBy={describedBy} />}
+          {field.type === 'person' && <PersonField id={fieldId} scope={field.personScope ?? 'directory'} projectId={field.projectId}
+            multiple={field.multiplePeople ?? true} value={Array.isArray(value) ? value : value ? [String(value)] : []}
+            onChange={next => setValue(field, field.multiplePeople === false ? next.slice(0, 1) : next)}
+            required={field.required} invalid={!!fieldError} describedBy={describedBy} />}
+          {(field.type === 'date' || field.type === 'datetime') && <DateField id={fieldId} mode={field.type} value={String(value)}
+            onChange={next => setValue(field, next)} required={field.required} invalid={!!fieldError}
+            disabled={field.disabled} describedBy={describedBy} placeholder={field.placeholder} />}
+          {field.type === 'password' && <PasswordInput id={fieldId} value={String(value)} onChange={next => setValue(field, next)}
+            required={field.required} invalid={!!fieldError} autoComplete="new-password" />}
+          {field.type === 'choice' && <div className="choice-list" role="radiogroup" aria-labelledby={fieldId}>
+            <span id={fieldId} className="sr-only">{field.label}</span>
+            {field.options?.map(option => <label key={option.value} className={`choice-row ${value === option.value ? 'is-selected' : ''} ${option.disabled ? 'is-disabled' : ''}`}>
+              <input type="radio" name={fieldId} checked={value === option.value} value={option.value} disabled={option.disabled || field.disabled}
+                onChange={() => setValue(field, option.value)} />
+              <span><b>{option.label}</b>{option.help && <small>{option.help}</small>}</span>
+            </label>)}
+          </div>}
+          {(!field.type || ['text', 'number'].includes(field.type)) && <input id={fieldId} className={`input ${fieldError ? 'is-invalid' : ''}`}
+            type={field.type === 'number' ? 'number' : 'text'} min={field.min} max={field.max} step={field.step} value={String(value)}
+            placeholder={field.placeholder} disabled={field.disabled} aria-invalid={fieldError ? true : undefined} aria-describedby={describedBy}
+            onChange={event => setValue(field, event.target.value)} />}
+          {fieldError ? <span className="error" id={`${fieldId}-error`} role="alert">{fieldError}</span>
+            : field.help ? <span className="help" id={`${fieldId}-help`}>{field.help}</span> : null}
+        </div>;
+      })}
+      {error && <div className="notice is-danger is-full" role="alert">{error}</div>}
+    </form>
+  </Modal>;
+}

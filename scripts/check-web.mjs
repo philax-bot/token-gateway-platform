@@ -195,6 +195,26 @@ async function seed(cp, gateway, model, employeePassword) {
   return { adminPassword, employeePassword, origin, retry, employeeId: employee.id };
 }
 
+async function checkDesigns(web) {
+  // Shell regressions for every selectable design.
+  for (const [mode, ui, layout, label] of [
+    ['sidebar', 'next', 'sidebar', '左栏'],
+    ['next', 'next', 'next', '顶栏'],
+    ['classic', 'classic', 'classic', '经典'],
+    ['azure', 'azure', 'sidebar', '蓝灰'],
+    ['beacon', 'beacon', 'sidebar', '信标'],
+    ['lexen', 'lexen', 'sidebar', '青蓝'],
+  ]) {
+    await cdp.send('Page.navigate', { url: `${web}/?ui=${mode}` });
+    check(await waitFor(`document.documentElement.dataset.ui===${JSON.stringify(ui)}`, 15000), `shell ${mode} paints data-ui=${ui}`);
+    check(await waitFor(`document.documentElement.dataset.layout===${JSON.stringify(layout)}`, 15000), `shell ${mode} paints data-layout=${layout}`);
+    check(await waitFor(`document.body.innerText.length>20`), `shell ${mode} renders`);
+    const designs = await evaluate(`[...document.querySelectorAll('.design-switch button')].filter(b=>b.getClientRects().length>0).map(b=>[b.textContent.trim(),b.getAttribute('aria-pressed')])`);
+    check(designs.length === 6, `shell ${mode} offers six designs (${designs.map(d=>d[0]).join('/')})`);
+    check(designs.filter(d=>d[1]==='true').length === 1 && designs.find(d=>d[1]==='true')[0] === label, `shell ${mode} marks only ${label} as pressed`);
+  }
+}
+
 /* ---------------- main ---------------- */
 try {
   if (!existsSync(CHROME)) throw new Error(`Chrome was not found at ${CHROME}; set CHROME_PATH to run the browser check`);
@@ -265,7 +285,44 @@ try {
   await login('web-ops', seeded.adminPassword);
   check(await waitFor(`document.body.innerText.includes('运营工作台')`, 15000), 'operator reaches the operations workspace');
 
-  if(!process.argv.includes('--person-picker-only')&&!process.argv.includes('--key-packages-only')&&!process.argv.includes('--onboarding-plans-only')&&!process.argv.includes('--provider-onboarding-only')&&!process.argv.includes('--operations-v2-only')&&!process.argv.includes('--multimodal-only')&&!process.argv.includes('--observability-only')&&!process.argv.includes('--model-discovery-only')&&!process.argv.includes('--model-management-only')&&!process.argv.includes('--quota-p0-only')&&!process.argv.includes('--application-billing-only')&&!process.argv.includes('--approvals-only')&&!process.argv.includes('--billing-reports-only')){
+  const themesOnly = process.argv.includes('--themes-only');
+  if(themesOnly){
+    await cdp.send('Page.navigate', { url: web });
+    await waitFor(`!!document.querySelector('.v4-top-switch')`);
+    const lexenButton=`.v4-top-switch button[title^="切换到青蓝"]`;
+    await evaluate(`document.querySelector('${lexenButton}').focus()`);
+    await pressKey('Enter');
+    check(await waitFor(`document.querySelector('${lexenButton}').getAttribute('aria-pressed')==='true'`), 'keyboard switches to Lexen');
+    check(await evaluate(`document.documentElement.dataset.ui==='lexen'&&document.documentElement.dataset.layout==='sidebar'`), 'Lexen uses the v4 shell');
+    check(await evaluate(`getComputedStyle(document.body).backgroundImage.includes('linear-gradient')&&getComputedStyle(document.querySelector('.task-hero')).backgroundImage.includes('linear-gradient')`), 'Lexen renders its grid canvas and navy hero');
+    check(await evaluate(`document.documentElement.scrollWidth===document.documentElement.clientWidth`), 'Lexen desktop fits the viewport');
+    await screenshot('qinglan-1440.png');
+    await cdp.send('Page.reload');
+    await waitFor(`document.querySelector('${lexenButton}')?.getAttribute('aria-pressed')==='true'`);
+    for(const width of [390, 901, 920, 1024]){
+      await setViewport(width, 844);
+      check(await evaluate(`document.documentElement.scrollWidth===document.documentElement.clientWidth`), `Lexen fits at ${width}px`);
+    }
+    await setViewport(390, 844);
+    await screenshot('qinglan-390.png');
+    await evaluate(`document.querySelector('.v4-menu-button').focus()`);
+    await pressKey('Enter');
+    await waitFor(`document.querySelector('#v4-sidebar').getAttribute('aria-modal')==='true'`);
+    await pressKey('Tab');
+    check(await evaluate(`document.querySelector('#v4-sidebar').contains(document.activeElement)`), 'Tab stays in the operations drawer');
+    await pressKey('Escape');
+    check(await waitFor(`document.activeElement===document.querySelector('.v4-menu-button')`), 'Escape restores focus to the operations menu');
+    await pressKey('Enter');
+    await waitFor(`document.querySelector('#v4-sidebar').classList.contains('open')`);
+    await evaluate(`document.querySelector('.v4-side-switch button[title^="切换到 Beacon"]').focus()`);
+    await pressKey('Enter');
+    check(await waitFor(`document.documentElement.dataset.ui==='beacon'&&document.activeElement===document.querySelector('.v4-menu-button')`), 'mobile keyboard switch returns focus and restores Beacon');
+    await setViewport(1440, 1000);
+    await checkDesigns(web);
+    check(cdp.runtimeErrors.length === 0, 'no uncaught browser exceptions while switching themes');
+  }
+
+  if(!themesOnly&&!process.argv.includes('--person-picker-only')&&!process.argv.includes('--key-packages-only')&&!process.argv.includes('--onboarding-plans-only')&&!process.argv.includes('--provider-onboarding-only')&&!process.argv.includes('--operations-v2-only')&&!process.argv.includes('--multimodal-only')&&!process.argv.includes('--observability-only')&&!process.argv.includes('--model-discovery-only')&&!process.argv.includes('--model-management-only')&&!process.argv.includes('--quota-p0-only')&&!process.argv.includes('--application-billing-only')&&!process.argv.includes('--approvals-only')&&!process.argv.includes('--billing-reports-only')){
   // Onboarding continuity: selection survives a page switch in the same session.
   await clickNav('为人员开通');
   await waitFor(`document.body.innerText.includes('让同事开始使用 AI')`);
@@ -474,23 +531,7 @@ try {
   await pressKey('Escape');
   await waitFor(`!document.querySelector('dialog.modal[open]')`);
 
-  // Shell regressions for every design. `beacon` reuses the v4 shell, so it must
-  // paint data-layout="sidebar" and offer the same five-design switch.
-  for (const [mode, ui, layout, label] of [
-    ['sidebar', 'next', 'sidebar', '左栏'],
-    ['next', 'next', 'next', '顶栏'],
-    ['classic', 'classic', 'classic', '经典'],
-    ['azure', 'azure', 'sidebar', '蓝灰'],
-    ['beacon', 'beacon', 'sidebar', '信标'],
-  ]) {
-    await cdp.send('Page.navigate', { url: `${web}/?ui=${mode}` });
-    check(await waitFor(`document.documentElement.dataset.ui===${JSON.stringify(ui)}`, 15000), `shell ${mode} paints data-ui=${ui}`);
-    check(await waitFor(`document.documentElement.dataset.layout===${JSON.stringify(layout)}`, 15000), `shell ${mode} paints data-layout=${layout}`);
-    check(await waitFor(`document.body.innerText.length>20`), `shell ${mode} renders`);
-    const designs = await evaluate(`[...document.querySelectorAll('.design-switch button')].filter(b=>b.getClientRects().length>0).map(b=>[b.textContent.trim(),b.getAttribute('aria-pressed')])`);
-    check(designs.length === 5, `shell ${mode} offers five designs (${designs.map(d=>d[0]).join('/')})`);
-    check(designs.filter(d=>d[1]==='true').length === 1 && designs.find(d=>d[1]==='true')[0] === label, `shell ${mode} marks only ${label} as pressed`);
-  }
+  await checkDesigns(web);
   await cdp.send('Page.navigate', { url: `${web}/?ui=azure` });
   await waitFor(`!!document.querySelector('.personal-header')`, 15000);
   await clickNav('调用记录');

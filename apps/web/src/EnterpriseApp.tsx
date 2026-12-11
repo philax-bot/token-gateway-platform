@@ -9,7 +9,7 @@ import { PasswordInput } from './password-field';
 import { CommandPalette, DesignSwitch, SignalMark, V2Header, navIcon, type PaletteItem } from './v2';
 import { V3PlatformBar, V3Sidebar, V3TabBar, type NavEntry, type OpenTab } from './v3';
 import { V4PageTabs, V4Sidebar, V4TopBar } from './v4';
-import { useUiDesign, type UiDesign } from './ui-mode';
+import { useUiDesign, usesV4Shell, type UiDesign } from './ui-mode';
 import { EditorFlow } from './EditorFlow';
 import { ProviderPicker } from './ProviderPicker';
 import { PoolCapacityPreview } from './PoolCapacityPreview';
@@ -101,7 +101,7 @@ export function EnterpriseApp(){
   useEffect(()=>{
     if(revealMessage.current&&message&&!editor&&!pending&&!detail&&!secret&&messageRef.current){messageRef.current.scrollIntoView({block:'center',behavior:'instant'});revealMessage.current=false;}
   },[message,editor,pending,detail,secret,workflowTask]);
-  const sidebar=uiMode==='sidebar',next=uiMode==='next',azure=uiMode==='azure',beacon=uiMode==='beacon',v4Shell=azure||beacon,docked=sidebar||v4Shell,desk=next||docked;
+  const sidebar=uiMode==='sidebar',next=uiMode==='next',v4Shell=usesV4Shell(uiMode),docked=sidebar||v4Shell,desk=next||docked;
   useEffect(()=>{
     if((!desk&&operations)||!data||menuOpen||editor||pending||detail||secret)return;
     const openPalette=(event:KeyboardEvent)=>{
@@ -283,7 +283,7 @@ export function EnterpriseApp(){
     if(nextOperations===operations)return;
     setOperations(nextOperations);setOpenTabs([]);setPage(nextOperations?operationsLanding(d.actor):'home');setTargetId(null);
   };
-  const changeUiMode=(value:UiDesign)=>{setPaletteOpen(false);setMenuOpen(false);setUiMode(value);};
+  const changeUiMode=(value:UiDesign)=>{setPaletteOpen(false);if(menuOpen)closeMenu();setUiMode(value);};
   const today=new Date(),dateLabel=`${today.getFullYear()}.${String(today.getMonth()+1).padStart(2,'0')}.${String(today.getDate()).padStart(2,'0')} · ${today.toLocaleDateString('zh-CN',{weekday:'short'})}`;
   const selfRefreshing=['available','calls','reviews','monitoring','safety','usage','leaderboard'].includes(page);
   const mountedTabs=isOps&&!desk?[{page,targetId}]:openTabs.some(tab=>tab.page===page)?openTabs:[...openTabs,{page,targetId}];

@@ -1,0 +1,90 @@
+/* Signal Atlas 青蓝. Cool paper surfaces, navy actions and a teal accent. */
+html[data-ui="lexen"] {
+  --bg: #f4f8ff;
+  --surface2: #eef4fc;
+  --surface3: #e4edfa;
+  --line: #dfe8f5;
+  --line-strong: #c5d4e9;
+  --text: #0b1736;
+  --muted: #526580;
+  --azure-faint: var(--muted);
+  --action: #214fb5;
+  --run: var(--action);
+  --blue: var(--action);
+  --tint: #e7efff;
+  --v2-primary-hover: #193f98;
+  --v2-primary-strong: #14336e;
+
+  --radius-control: 9px;
+  --radius-panel: 16px;
+  --azure-radius: 9px;
+  --azure-shadow-panel: 0 8px 24px rgb(21 42 82 / 6%), 0 1px 2px rgb(21 42 82 / 4%);
+  --azure-shadow-float: 0 22px 56px rgb(15 32 64 / 18%);
+  --beacon-ink: #102751;
+  --beacon-ink-2: #17366e;
+  --beacon-ink-text: #f5f8ff;
+  --beacon-ink-line: #526d99;
+  --beacon-control-line: #7b8ca6;
+  --beacon-scrim: rgb(10 24 48 / 45%);
+  --beacon-rail: #f9fbff;
+  --beacon-rail-hover: var(--surface2);
+  --beacon-ink-accent: #38e2d3;
+  --beacon-accent-border: #c8d8fa;
+  --beacon-ring: rgb(33 79 181 / 18%);
+  --beacon-chart-2: #218479;
+
+  --lexen-grid: linear-gradient(rgb(33 79 181 / 6%) 1px, transparent 1px),
+    linear-gradient(90deg, rgb(33 79 181 / 6%) 1px, transparent 1px);
+  --lexen-gradient: linear-gradient(125deg, var(--beacon-ink) 10%, #184183 72%, #17536f 100%);
+  --lexen-mark: linear-gradient(145deg, #38e2d3, #05b9ab);
+  --lexen-ink-muted: #cedcf2;
+}
+
+html[data-ui="lexen"] body {
+  background-image: var(--lexen-grid),
+    radial-gradient(ellipse at top right, rgb(5 185 171 / 14%), transparent 60%);
+  background-size: 48px 48px, 48px 48px, 100% 36rem;
+  background-repeat: repeat, repeat, no-repeat;
+  font-family: "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+}
+
+html[data-ui="lexen"] .v4-mark,
+html[data-ui="lexen"] .v2-logo,
+html[data-ui="lexen"] .personal-mark {
+  background: var(--lexen-mark);
+  color: var(--beacon-ink);
+}
+
+html[data-ui="lexen"] .v4-mark svg,
+html[data-ui="lexen"] .v2-logo svg { color: currentColor; }
+
+html[data-ui="lexen"] .v4-nav-item.active {
+  box-shadow: inset 3px 0 var(--beacon-chart-2);
+}
+
+html[data-ui="lexen"] .task-hero {
+  background: var(--lexen-gradient);
+  border-color: transparent;
+}
+
+html[data-ui="lexen"] .task-hero::after {
+  width: min(46%, 520px);
+  background: var(--lexen-grid), radial-gradient(at 75% 30%, rgb(56 226 211 / 24%), transparent 70%);
+  background-size: 30px 30px, 30px 30px, 100% 100%;
+  background-repeat: repeat, repeat, no-repeat;
+  mask-image: linear-gradient(to right, transparent, #000);
+}
+
+html[data-ui="lexen"] .task-hero .task-hero-note,
+html[data-ui="lexen"] .task-hero .task-hero-side-title,
+html[data-ui="lexen"] .task-hero .task-hero-kv { color: var(--lexen-ink-muted); }
+
+html[data-ui="lexen"] .task-hero :focus-visible { outline-color: var(--beacon-ink-accent); }
+
+html[data-ui="lexen"] .login-panel {
+  border-top: 3px solid var(--beacon-chart-2);
+}
+
+html[data-ui="lexen"] .tablewrap td,
+html[data-ui="lexen"] .detail-group .detail-list > div,
+html[data-ui="lexen"] .detail-list > div { border-bottom-color: var(--line); }
