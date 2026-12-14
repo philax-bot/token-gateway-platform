@@ -170,7 +170,7 @@ export function AgentPage({ data, page, space, onNavigate, onRefresh, onToast }:
       </form>
     </section>}
 
-    {confirm && <Modal title={confirm === 'stop' ? '停止在线 Agent' : '轮换专用密钥'} onClose={() => !busy && setConfirm(null)}
+    {confirm && <Modal title={confirm === 'stop' ? '停止在线 Agent' : '轮换专用密钥'} icon="shield" tone="danger" size="sm" onClose={() => !busy && setConfirm(null)}
       footer={<div className="foot-actions">
         <button type="button" className="btn" disabled={busy} onClick={() => setConfirm(null)}>返回</button>
         <button type="button" className="btn btn-danger" disabled={busy} onClick={() => void change(confirm)}>{busy ? '处理中…' : '确认操作'}</button>

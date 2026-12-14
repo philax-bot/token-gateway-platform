@@ -12,7 +12,7 @@ export function PlansPage({ data, page, space, onNavigate, onRefresh, onToast }:
 }) {
   const area = areaOf(page, space);
   const badges = pageBadges(data);
-  const { run, dialog, previewing } = useCommands({ refresh: onRefresh, notify: onToast });
+  const { run, dialog, previewing } = useCommands({ data, refresh: onRefresh, notify: onToast });
   const [editing, setEditing] = useState<{ plan?: Plan; draft: FormValues } | null>(null);
   const poolName = (id: string) => data.pools.find(pool => pool.id === id)?.name ?? '模型池已不存在';
 

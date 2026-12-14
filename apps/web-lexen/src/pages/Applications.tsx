@@ -6,7 +6,7 @@ import { useCommands } from '../commands';
 import { AreaNav, EmptyState, Modal, OutcomePill, PageHead, Pill, StatStrip } from '../ui';
 import { Icon } from '../icons';
 import { areaOf, pageBadges, type Space } from '../nav';
-import { date, dateTime, integer, money, todayStamp } from '../format';
+import { date, dateTime, integer, labelBillable, money, todayStamp } from '../format';
 
 type Key = PlatformSnapshot['keys'][number];
 const live = (batch: { closedAt?: string | null; expiresAt: string }) => !batch.closedAt && Date.parse(batch.expiresAt) > Date.now();
@@ -21,7 +21,7 @@ export function ApplicationsPage({ data, page, space, onNavigate, onRefresh, onT
 }) {
   const area = areaOf(page, space);
   const badges = pageBadges(data);
-  const { run, dialog, previewing } = useCommands({ refresh: onRefresh, notify: onToast });
+  const { run, dialog, previewing } = useCommands({ data, refresh: onRefresh, notify: onToast });
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [query, setQuery] = useState('');
   const [stateFilter, setStateFilter] = useState('');
@@ -341,15 +341,23 @@ export function ApplicationsPage({ data, page, space, onNavigate, onRefresh, onT
         { key: 'reason', label: '申请说明', type: 'textarea', required: true },
       ]} initial={editor.draft} submitLabel="提交申请" onSubmit={handleSubmit} onClose={() => setEditor(null)} />}
 
-    {secret && <Modal title="应用密钥已签发" onClose={() => setSecret(null)} footer={<>
+    {secret && <Modal title="应用密钥已签发" subtitle="完整密钥仅显示这一次，请立即保存到业务系统的安全配置中。" icon="key" onClose={() => setSecret(null)} footer={<>
       <span className="foot-note">关闭后无法再次查看完整值。</span>
       <div className="foot-actions">
         <button type="button" className="btn" onClick={() => { void navigator.clipboard?.writeText(secret.secret); onToast('已复制完整密钥。'); }}>复制密钥</button>
         <button type="button" className="btn btn-primary" onClick={() => setSecret(null)}>我已保存</button>
       </div>
     </>}>
-      <p className="secondary">请立即保存到业务系统的安全配置中。</p>
       <code className="key-secret">{secret.secret}</code>
+      <section className="detail-group">
+        <div className="detail-head">密钥摘要</div>
+        <dl className="detail-list">
+          <div><dt>名称</dt><dd>{secret.key.name}</dd></div>
+          <div><dt>脱敏标识</dt><dd className="mono">{secret.key.masked}</dd></div>
+          <div><dt>到期时间</dt><dd className="mono">{date(secret.key.expiresAt)}</dd></div>
+        </dl>
+      </section>
+      <div className="notice is-warn">不要将密钥写入代码仓库或公开日志；怀疑泄露时请立即吊销并重新签发。</div>
     </Modal>}
     {dialog}
   </>;
@@ -408,32 +416,36 @@ function ApplicationDetailView({ app, data, space, admin, canFund, onBack, onEdi
       { label: '可用模型', value: integer(detail.models.filter(m => m.status === 'ready').length), note: detail.poolName },
     ]} />
 
-    <section className="card">
-      <div className="card-head">
-        <h2>{accounting ? '记账账户与模式' : '应用额度批次'}</h2>
-        <div className="card-actions">
-          {!accounting && (canFund || ownsApp) && <button type="button" className="btn btn-sm" onClick={onFund}>{canFund ? '追加额度' : '申请追加额度'}</button>}
-          {accounting && ownsApp && app.active && <button type="button" className="btn btn-sm" onClick={onSwitchBilling}>申请切换为额度模式</button>}
+    {(() => {
+      const shownBatches = detail.batches.filter(b => Boolean(b.accounting) === accounting);
+      const hasBatchActions = !accounting && canFund && shownBatches.some(b => live(b) && (!b.expiresAt.startsWith('9999') || b.availableAmount > 0));
+      return <section className="card">
+        <div className="card-head">
+          <h2>{accounting ? '记账账户与模式' : '应用额度批次'}</h2>
+          <div className="card-actions">
+            {!accounting && (canFund || ownsApp) && <button type="button" className="btn btn-sm" onClick={onFund}>{canFund ? '追加额度' : '申请追加额度'}</button>}
+            {accounting && ownsApp && app.active && <button type="button" className="btn btn-sm" onClick={onSwitchBilling}>申请切换为额度模式</button>}
+          </div>
         </div>
-      </div>
-      <div className="card-body tight">
-        <div className="table-scroll"><table>
-          <thead><tr><th scope="col">批次</th><th scope="col" className="num">原始 / 余额</th><th scope="col" className="num">已消费</th><th scope="col">有效期</th><th scope="col" className="col-actions">操作</th></tr></thead>
-          <tbody>{detail.batches.filter(b => Boolean(b.accounting) === accounting).map(b => <tr key={b.id}>
-            <td><code className="mono">{b.id.slice(0, 14)}</code></td>
-            <td className="num mono">{money(b.totalAmount)} / {money(b.availableAmount)}</td>
-            <td className="num mono">{money(detail.consumedByBatch[b.id] ?? 0)}</td>
-            <td className="mono">{b.accounting ? '长期记账' : b.expiresAt.startsWith('9999') ? '长期有效' : date(b.expiresAt)}</td>
-            <td className="col-actions"><div className="row-actions" style={{ justifyContent: 'flex-end' }}>
-              {!accounting && live(b) && canFund && !b.expiresAt.startsWith('9999') && <button type="button" className="link-btn" onClick={() => onQuotaChange(b.id, 'extend')}>延期</button>}
-              {!accounting && live(b) && canFund && b.availableAmount > 0 && <button type="button" className="link-btn is-danger" onClick={() => onQuotaChange(b.id, 'reclaim')}>回收</button>}
-            </div></td>
-          </tr>)}
-          {!detail.batches.filter(b => Boolean(b.accounting) === accounting).length && <tr><td className="empty" colSpan={5}>还没有应用额度批次。</td></tr>}
-          </tbody>
-        </table></div>
-      </div>
-    </section>
+        <div className="card-body tight">
+          <div className="table-scroll"><table>
+            <thead><tr><th scope="col">批次</th><th scope="col" className="num">原始 / 余额</th><th scope="col" className="num">已消费</th><th scope="col">有效期</th>{hasBatchActions && <th scope="col" className="col-actions">操作</th>}</tr></thead>
+            <tbody>{shownBatches.map(b => <tr key={b.id}>
+              <td><code className="mono">{b.id.slice(0, 14)}</code></td>
+              <td className="num mono nowrap">{money(b.totalAmount)} / {money(b.availableAmount)}</td>
+              <td className="num mono nowrap">{money(detail.consumedByBatch[b.id] ?? 0)}</td>
+              <td className="mono nowrap">{b.accounting ? '长期记账' : b.expiresAt.startsWith('9999') ? '长期有效' : date(b.expiresAt)}</td>
+              {hasBatchActions && <td className="col-actions"><div className="row-actions" style={{ justifyContent: 'flex-end' }}>
+                {!accounting && live(b) && canFund && !b.expiresAt.startsWith('9999') && <button type="button" className="link-btn" onClick={() => onQuotaChange(b.id, 'extend')}>延期</button>}
+                {!accounting && live(b) && canFund && b.availableAmount > 0 && <button type="button" className="link-btn is-danger" onClick={() => onQuotaChange(b.id, 'reclaim')}>回收</button>}
+              </div></td>}
+            </tr>)}
+            {!shownBatches.length && <tr><td className="empty" colSpan={hasBatchActions ? 5 : 4}>还没有应用额度批次。</td></tr>}
+            </tbody>
+          </table></div>
+        </div>
+      </section>;
+    })()}
 
     <section className="card">
       <div className="card-head"><h2>应用密钥</h2><span className="card-sub">范围：{detail.poolName}</span></div>
@@ -463,7 +475,7 @@ function ApplicationDetailView({ app, data, space, admin, canFund, onBack, onEdi
             <td className="mono">{c.requestId.slice(0, 22)}</td>
             <td>{c.modelId}</td>
             <td><OutcomePill outcome={c.outcome} /></td>
-            <td className="num mono">{c.billableState === 'confirmed' ? money(c.actualAmount) : c.billableState}</td>
+            <td className="num mono">{c.billableState === 'confirmed' ? money(c.actualAmount) : labelBillable(c.billableState)}</td>
             <td className="mono">{dateTime(c.completedAt)}</td>
           </tr>)}</tbody>
         </table></div>}

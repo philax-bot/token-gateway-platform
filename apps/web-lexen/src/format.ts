@@ -60,9 +60,28 @@ export function dateTime(value: string | null | undefined): string {
 
 export function date(value: string | null | undefined): string {
   if (!value) return '—';
+  if (value.startsWith('9999')) return '长期有效';
   const parsed = new Date(value);
   if (Number.isNaN(parsed.getTime())) return '—';
   return `${parsed.getFullYear()}-${pad(parsed.getMonth() + 1)}-${pad(parsed.getDate())}`;
+}
+
+const APPROVAL_KIND_TEXT: Record<string, string> = {
+  personal_open: '个人开通',
+  personal_topup: '个人追加额度',
+  project_create: '项目创建',
+  project_budget: '项目总额度',
+  project_member_quota: '项目成员额度',
+  application_create: '应用创建',
+  application_quota: '应用额度',
+  application_billing: '应用切换额度模式',
+  project_extend: '项目额度延期',
+  application_extend: '应用额度延期',
+};
+
+export function humanizeNotice(text: string): string {
+  return text.replace(/\b(personal_open|personal_topup|project_create|project_budget|project_member_quota|application_create|application_quota|application_billing|project_extend|application_extend)\b/g,
+    match => APPROVAL_KIND_TEXT[match] ?? match);
 }
 
 export function relative(value: string | null | undefined): string {

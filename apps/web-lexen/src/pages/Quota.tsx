@@ -38,6 +38,7 @@ export function QuotaPage({ data, page, space, onNavigate, onRefresh, onToast }:
   const area = areaOf(page, space);
   const badges = pageBadges(data);
   const { run, dialog, previewing } = useCommands({
+    data,
     refresh: async () => (onRefresh ? onRefresh() : true),
     notify: message => onToast?.(message),
   });

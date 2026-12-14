@@ -3,7 +3,7 @@ import { MODEL_CAPABILITIES, MODEL_KINDS, type ModelCapability, type ModelKind, 
 import { Icon } from '../icons';
 import { AreaNav, EmptyState, PageHead, Pill } from '../ui';
 import { areaOf, pageBadges, type Space } from '../nav';
-import { integer, money, todayStamp } from '../format';
+import { integer, money } from '../format';
 
 const STATUS_LABEL: Record<string, string> = {
   ready: '可使用', quota_insufficient: '额度不足', no_quota: '无有效额度',
@@ -63,9 +63,7 @@ export function AvailablePage({ data, page, space, onNavigate, onUseModel, onToa
   }
 
   const content = <div className="available">
-    <PageHead icon="chip" title="可用模型" sub="按用途了解模型能力与关键参数，选择适合任务的模型开始使用。"
-      meta={<div className="page-meta"><span className="meta-dot" aria-hidden="true" />个人空间<span className="meta-right">{todayStamp()}</span></div>}
-      actions={<button type="button" className="btn" onClick={() => onNavigate('online')}><Icon name="spark" size={15} />在线使用</button>} />
+    <PageHead icon="chip" title="可用模型" sub="按用途了解模型能力与关键参数，选择适合任务的模型开始使用。" />
 
     <section className="card" aria-label="用途与筛选">
       <div className="card-body tight">

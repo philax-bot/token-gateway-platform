@@ -35,7 +35,7 @@ export function MembersPage({ data, page, space, onNavigate, onRefresh, onToast 
 }) {
   const area = areaOf(page, space);
   const badges = pageBadges(data);
-  const { run, dialog, previewing } = useCommands({ refresh: onRefresh, notify: onToast });
+  const { run, dialog, previewing } = useCommands({ data, refresh: onRefresh, notify: onToast });
   const [query, setQuery] = useState('');
   const [organizationId, setOrganizationId] = useState('');
   const [category, setCategory] = useState('');

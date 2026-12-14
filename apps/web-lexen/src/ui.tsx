@@ -98,30 +98,26 @@ export function PasswordInput({ id, value, onChange, autoComplete, required, min
 }
 
 /* ---------- 页头 ---------- */
-export function PageHead({ icon, title, sub, meta, actions }: {
+export function PageHead({ icon, title, sub, actions }: {
   icon: IconName; title: string; sub?: string; meta?: ReactNode; actions?: ReactNode;
 }) {
-  return <>
-    {meta}
-    <header className="page-head">
-      <div className="page-head-main">
-        <div className="page-title-row">
-          <span className="page-mark" aria-hidden="true"><Icon name={icon} size={21} /></span>
-          <h1>{title}</h1>
-        </div>
-        {sub && <p className="page-sub">{sub}</p>}
+  return <header className="page-head">
+    <div className="page-head-main">
+      <div className="page-title-row">
+        <span className="page-mark" aria-hidden="true"><Icon name={icon} size={21} /></span>
+        <h1>{title}</h1>
       </div>
-      {actions && <div className="page-actions">{actions}</div>}
-    </header>
-  </>;
+      {sub && <p className="page-sub">{sub}</p>}
+    </div>
+    {actions && <div className="page-actions">{actions}</div>}
+  </header>;
 }
 
-/* ---------- 区域子导航 ---------- */
+/* ---------- 区域子导航（顶部横向标签条，释放左侧宽度） ---------- */
 export function AreaNav({ area, page, badges, onNavigate }: {
   area: AreaDef; page: string; badges: Record<string, number>; onNavigate: (page: string) => void;
 }) {
-  return <nav className="area-nav" aria-label={`${area.label}下的页面`}>
-    <p className="area-nav-title"><i aria-hidden="true" />{area.label}</p>
+  return <nav className="area-nav" aria-label={`${area.label}子页面`}>
     {area.pages.map(id => {
       const count = badges[id] ?? 0;
       return <button key={id} type="button" className="area-link" aria-current={id === page ? 'page' : undefined}
@@ -130,7 +126,6 @@ export function AreaNav({ area, page, badges, onNavigate }: {
         {count > 0 && <span className={`area-badge ${id === 'reviews' || id === 'approvals' ? 'is-alert' : ''}`} aria-label={`${count} 项待处理`}>{count > 99 ? '99+' : count}</span>}
       </button>;
     })}
-    <p className="area-nav-note">同一区域的页面在这里切换，互不丢失筛选与草稿。</p>
   </nav>;
 }
 
@@ -160,13 +155,15 @@ export function EmptyState({ icon = 'inbox', title, children, actions }: {
 }
 
 /* ---------- 弹窗 ---------- */
-export function Modal({ title, onClose, children, footer, wide }: {
-  title: string; onClose: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean;
+export function Modal({ title, subtitle, icon, tone = 'default', onClose, children, footer, wide, size }: {
+  title: string; subtitle?: string; icon?: IconName; tone?: 'default' | 'danger';
+  onClose: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean; size?: 'sm' | 'md' | 'lg';
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const previousFocus = useRef<HTMLElement | null>(null);
   const titleId = useId();
+  const resolvedSize = size ?? (wide ? 'lg' : 'md');
 
   useEscapeLayer(true, onClose);
 
@@ -197,9 +194,13 @@ export function Modal({ title, onClose, children, footer, wide }: {
   }, []);
 
   return <div className="modal-scrim" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
-    <div className={`modal ${wide ? 'is-wide' : ''}`} role="dialog" aria-modal="true" aria-labelledby={titleId} ref={ref}>
+    <div className={`modal is-${resolvedSize} ${tone === 'danger' ? 'is-danger' : ''}`} role="dialog" aria-modal="true" aria-labelledby={titleId} ref={ref}>
       <div className="modal-head">
-        <h2 id={titleId}>{title}</h2>
+        {icon && <span className={`modal-mark ${tone === 'danger' ? 'is-danger' : ''}`} aria-hidden="true"><Icon name={icon} size={18} /></span>}
+        <div className="modal-head-text">
+          <h2 id={titleId}>{title}</h2>
+          {subtitle && <p className="modal-sub">{subtitle}</p>}
+        </div>
         <button type="button" className="icon-btn modal-close" ref={closeRef} onClick={onClose} aria-label="关闭"><Icon name="close" size={16} /></button>
       </div>
       <div className="modal-body">{children}</div>

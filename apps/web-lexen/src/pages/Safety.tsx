@@ -22,7 +22,7 @@ export function SafetyPage({ data, page, space, active, onNavigate, onRefresh, o
   const actor = data.actor as Member;
   const canRead = hasPermission(actor, 'security.read');
   const canWrite = hasPermission(actor, 'security.write');
-  const { run, dialog, previewing } = useCommands({ refresh: onRefresh, notify: onToast });
+  const { run, dialog, previewing } = useCommands({ data, refresh: onRefresh, notify: onToast });
 
   const [report, setReport] = useState<SafetyReport | null>(null);
   const [error, setError] = useState('');

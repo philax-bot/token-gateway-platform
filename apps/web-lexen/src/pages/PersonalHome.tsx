@@ -3,7 +3,7 @@ import type { ModelDefinition, PlatformSnapshot } from '@ai-gateway/contracts';
 import { Icon } from '../icons';
 import { AreaNav, PageHead, Pill, StatStrip } from '../ui';
 import { areaOf, pageBadges, type Space } from '../nav';
-import { dateTime, integer, money, relative, todayStamp } from '../format';
+import { dateTime, humanizeNotice, integer, money, relative } from '../format';
 
 const KIND_MARK: Record<string, string> = {
   chat: '文', embeddings: '向', embedding: '向', rerank: '排', image: '图', speech: '声',
@@ -39,7 +39,6 @@ export function PersonalHome({ data, onNavigate, space, page, onUseModel }: {
       icon="home"
       title={purpose ? `${data.actor.name}，你好` : '开始使用'}
       sub="你当前可用的模型与额度。在线使用不需要先创建密钥。"
-      meta={<div className="page-meta"><span className="meta-dot" aria-hidden="true" />个人空间<span className="meta-right">{todayStamp()}</span></div>}
       actions={<button type="button" className="btn" onClick={() => onNavigate('online')}><Icon name="spark" size={15} />去在线使用</button>}
     />
 
@@ -132,8 +131,8 @@ export function PersonalHome({ data, onNavigate, space, page, onUseModel }: {
         {unread.length || data.notifications.length ? data.notifications.filter(n => n.recipientId === data.actor.id).slice(0, 3).map(notification => <div key={notification.id} className="notice-item notice-compact">
           <span className="notice-icon"><Icon name={notification.readAt ? 'bell' : 'info'} size={16} /></span>
           <span className="notice-main">
-            <span className="notice-title">{notification.title}{!notification.readAt && <Pill tone="info">未读</Pill>}</span>
-            <span className="notice-body">{notification.body}</span>
+            <span className="notice-title">{humanizeNotice(notification.title)}{!notification.readAt && <Pill tone="info">未读</Pill>}</span>
+            <span className="notice-body">{humanizeNotice(notification.body)}</span>
           </span>
           <span className="notice-time">{relative(notification.createdAt)}</span>
         </div>) : <p className="secondary card-empty-line">{dateTime(new Date().toISOString())} · 没有新通知</p>}

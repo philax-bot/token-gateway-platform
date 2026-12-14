@@ -4,7 +4,7 @@ import { Icon } from '../icons';
 import { AreaNav, EmptyState, PageHead, Pill } from '../ui';
 import { markNotificationsRead } from '../api';
 import { areaOf, pageBadges, type Space } from '../nav';
-import { dateTime, relative, todayStamp } from '../format';
+import { dateTime, humanizeNotice, relative } from '../format';
 
 export function NotificationsPage({ data, page, space, onNavigate, onToast, onRefresh }: {
   data: PlatformSnapshot; page: string; space: Space;
@@ -46,7 +46,6 @@ export function NotificationsPage({ data, page, space, onNavigate, onToast, onRe
       icon="bell"
       title="通知"
       sub="审批结果、额度变化与运行告警的通知。未读用底色、圆点和文字同时标记。"
-      meta={<div className="page-meta"><span className="meta-dot" aria-hidden="true" />{space === 'operations' ? '运营空间' : '个人空间'}<span className="meta-right">{todayStamp()}</span></div>}
       actions={<>
         <div className="seg" role="group" aria-label="通知筛选">
           <button type="button" aria-pressed={filter === 'all'} onClick={() => setFilter('all')}>全部 {mine.length}</button>
@@ -62,8 +61,8 @@ export function NotificationsPage({ data, page, space, onNavigate, onToast, onRe
       {rows.map(notification => <article key={notification.id} className={`notice-item ${notification.readAt ? '' : 'is-unread'}`}>
         <span className="notice-icon" aria-hidden="true"><Icon name={notification.readAt ? 'bell' : 'info'} size={16} /></span>
         <div className="notice-main">
-          <div className="notice-title">{notification.title}{!notification.readAt && <Pill tone="info">未读</Pill>}</div>
-          <p className="notice-body">{notification.body}</p>
+          <div className="notice-title">{humanizeNotice(notification.title)}{!notification.readAt && <Pill tone="info">未读</Pill>}</div>
+          <p className="notice-body">{humanizeNotice(notification.body)}</p>
           {!notification.readAt && <div className="row-actions" style={{ marginTop: 6 }}>
             <button type="button" className="link-btn" onClick={() => void markOne(notification.id)}>标为已读</button>
           </div>}

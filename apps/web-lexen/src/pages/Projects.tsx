@@ -23,7 +23,7 @@ export function ProjectsPage({ data, page, space, onNavigate, onRefresh, onToast
 }) {
   const area = areaOf(page, space);
   const badges = pageBadges(data);
-  const { run, dialog, previewing } = useCommands({ refresh: onRefresh, notify: onToast });
+  const { run, dialog, previewing } = useCommands({ data, refresh: onRefresh, notify: onToast });
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [query, setQuery] = useState('');
   const [status, setStatus] = useState('');
@@ -256,10 +256,10 @@ export function ProjectsPage({ data, page, space, onNavigate, onRefresh, onToast
     }
     return <EditorDialog title={editor.title} wide
       fields={[
-        ...(editor.reqKind === 'project_create' ? [{ key: 'name', label: '项目名称', required: true }] : []),
+        ...(editor.reqKind === 'project_create' ? [{ key: 'name', label: '项目名称', required: true, full: true }] : []),
         ...(editor.reqKind !== 'project_extend' ? [{ key: 'amount', label: '申请金额（元）', type: 'number' as const, required: true, min: 0.01, step: '0.01' }] : []),
-        { key: 'expiresAt', label: '期望到期日', type: 'date', required: true },
-        { key: 'scenario', label: '使用场景', required: true },
+        { key: 'expiresAt', label: '期望到期日', type: 'date', required: true, full: editor.reqKind === 'project_extend' },
+        { key: 'scenario', label: '使用场景', required: true, full: true },
         { key: 'reason', label: '申请说明', type: 'textarea', required: true },
       ]}
       initial={editor.draft} submitLabel="提交申请" onSubmit={handleSubmit} onClose={() => setEditor(null)} />;
@@ -354,7 +354,7 @@ export function ProjectsPage({ data, page, space, onNavigate, onRefresh, onToast
     ? <div className="page-with-nav"><AreaNav area={area} page={page} badges={badges} onNavigate={onNavigate} /><div>{main}</div></div>
     : main}
     {editorDialog}
-    {addingMembers && !previewing && <Modal title={`添加项目成员 · ${addingMembers.project.name}`} wide onClose={() => setAddingMembers(null)}
+    {addingMembers && !previewing && <Modal title={`添加项目成员 · ${addingMembers.project.name}`} subtitle="仅建立成员关系，不自动发放额度。" icon="users" wide onClose={() => setAddingMembers(null)}
       footer={<>
         <span className="foot-note">加入项目只建立成员关系，不会自动发放额度。</span>
         <div className="foot-actions">
@@ -479,31 +479,34 @@ function ProjectDetailView({ project, data, space, admin, canFund, canReadFunds,
       </div>
     </section>
 
-    {canSeeBudget && <section className="card">
-      <div className="card-head">
-        <h2>项目来源预算</h2>
-        <span className="card-sub">{budgets.length} 个批次</span>
-        {project.status === 'active' && (canFund || detail.canManage) && <div className="card-actions">
-          <button type="button" className="btn btn-sm" onClick={onFund}>{canFund ? '补充预算' : '申请预算'}</button>
-        </div>}
-      </div>
-      <div className="card-body tight">
-        {budgets.length ? <div className="table-scroll"><table>
-          <thead><tr><th scope="col">批次</th><th scope="col" className="num">原始金额</th><th scope="col" className="num">待分配余额</th><th scope="col" className="num">已回收</th><th scope="col">有效期</th><th scope="col" className="col-actions">操作</th></tr></thead>
-          <tbody>{budgets.map(b => <tr key={b.id}>
-            <td><code className="mono">{b.id.slice(0, 14)}</code></td>
-            <td className="num mono">{money(b.totalAmount)}</td>
-            <td className="num mono">{money(b.availableAmount)}</td>
-            <td className="num mono">{money(b.closedAmount ?? 0)}</td>
-            <td className="mono">{b.expiresAt.startsWith('9999') ? '长期有效' : date(b.expiresAt)}</td>
-            <td className="col-actions"><div className="row-actions" style={{ justifyContent: 'flex-end' }}>
-              {project.status !== 'ended' && live(b) && !b.expiresAt.startsWith('9999') && <button type="button" className="link-btn" onClick={() => onQuotaChange(b.id, 'extend')}>{canFund ? '延期' : '申请延期'}</button>}
-              {project.status !== 'ended' && live(b) && canFund && b.availableAmount > 0 && <button type="button" className="link-btn is-danger" onClick={() => onQuotaChange(b.id, 'reclaim')}>回收</button>}
-            </div></td>
-          </tr>)}</tbody>
-        </table></div> : <p className="empty-note">还没有项目预算批次。</p>}
-      </div>
-    </section>}
+    {canSeeBudget && (() => {
+      const hasBudgetActions = project.status !== 'ended' && budgets.some(b => live(b) && (!b.expiresAt.startsWith('9999') || (canFund && b.availableAmount > 0)));
+      return <section className="card">
+        <div className="card-head">
+          <h2>项目来源预算</h2>
+          <span className="card-sub">{budgets.length} 个批次</span>
+          {project.status === 'active' && (canFund || detail.canManage) && <div className="card-actions">
+            <button type="button" className="btn btn-sm" onClick={onFund}>{canFund ? '补充预算' : '申请预算'}</button>
+          </div>}
+        </div>
+        <div className="card-body tight">
+          {budgets.length ? <div className="table-scroll"><table>
+            <thead><tr><th scope="col">批次</th><th scope="col" className="num">原始金额</th><th scope="col" className="num">待分配余额</th><th scope="col" className="num">已回收</th><th scope="col">有效期</th>{hasBudgetActions && <th scope="col" className="col-actions">操作</th>}</tr></thead>
+            <tbody>{budgets.map(b => <tr key={b.id}>
+              <td><code className="mono">{b.id.slice(0, 14)}</code></td>
+              <td className="num mono">{money(b.totalAmount)}</td>
+              <td className="num mono">{money(b.availableAmount)}</td>
+              <td className="num mono">{money(b.closedAmount ?? 0)}</td>
+              <td className="mono nowrap">{b.expiresAt.startsWith('9999') ? '长期有效' : date(b.expiresAt)}</td>
+              {hasBudgetActions && <td className="col-actions"><div className="row-actions" style={{ justifyContent: 'flex-end' }}>
+                {project.status !== 'ended' && live(b) && !b.expiresAt.startsWith('9999') && <button type="button" className="link-btn" onClick={() => onQuotaChange(b.id, 'extend')}>{canFund ? '延期' : '申请延期'}</button>}
+                {project.status !== 'ended' && live(b) && canFund && b.availableAmount > 0 && <button type="button" className="link-btn is-danger" onClick={() => onQuotaChange(b.id, 'reclaim')}>回收</button>}
+              </div></td>}
+            </tr>)}</tbody>
+          </table></div> : <p className="empty-note">还没有项目预算批次。</p>}
+        </div>
+      </section>;
+    })()}
 
     {detail.canManage && <details className="disclosure">
       <summary>项目设置、成员批次退回与管理记录</summary>

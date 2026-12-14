@@ -9,7 +9,7 @@ import { useCommands } from '../commands';
 import { AreaNav, EmptyState, Modal, PageHead, Pill, StatStrip } from '../ui';
 import { Icon } from '../icons';
 import { areaOf, pageBadges, type Space } from '../nav';
-import { integer, todayStamp } from '../format';
+import { integer } from '../format';
 
 const stages: Record<CatalogStage, string> = {
   disabled: '模型已停用', unconfigured: '未配置来源', source_unavailable: '来源未就绪',
@@ -36,7 +36,7 @@ export function CatalogPage({ data, page, space, onNavigate, onRefresh, onToast 
   const canRead = hasPermission(actor, 'models.read');
   const canWrite = hasPermission(actor, 'models.write');
   const canCost = hasPermission(actor, 'costs.read');
-  const { run, dialog, previewing } = useCommands({ refresh: onRefresh, notify: onToast });
+  const { run, dialog, previewing } = useCommands({ data, refresh: onRefresh, notify: onToast });
 
   const [query, setQuery] = useState('');
   const [activeFilter, setActiveFilter] = useState<'active' | 'all' | 'inactive'>('active');
@@ -128,10 +128,8 @@ export function CatalogPage({ data, page, space, onNavigate, onRefresh, onToast 
 
   const content = <div className="stack">
     <PageHead icon="chip" title="模型登记" sub="维护平台对外提供的逻辑模型，查看服务来源、计费单价和模型池开放范围。"
-      meta={<div className="page-meta"><span className="meta-dot" aria-hidden="true" />运营空间<span className="meta-right">{todayStamp()}</span></div>}
       actions={<>
         <button type="button" className="btn" onClick={() => void onRefresh()}><Icon name="refresh" size={15} />刷新</button>
-        <button type="button" className="btn" onClick={() => onNavigate('models')}>模型服务</button>
         {canWrite && <button type="button" className="btn btn-primary" onClick={() => openEditor()}>登记新模型</button>}
       </>} />
 
@@ -211,7 +209,7 @@ export function CatalogPage({ data, page, space, onNavigate, onRefresh, onToast 
     ? <div className="page-with-nav"><AreaNav area={area} page={page} badges={badges} onNavigate={onNavigate} /><div>{content}</div></div>
     : content}
 
-    {detailRow && <Modal title={`模型详情 · ${detailRow.definition.name}`} wide onClose={() => setDetailRow(null)}
+    {detailRow && <Modal title={`模型详情 · ${detailRow.definition.name}`} subtitle={`对外标识 ${detailRow.definition.modelId}`} icon="layers" wide onClose={() => setDetailRow(null)}
       footer={<div className="foot-actions">
         {canWrite && <button type="button" className="btn" onClick={() => { const def = detailRow.definition; setDetailRow(null); openEditor(def); }}>编辑模型定义</button>}
         <button type="button" className="btn btn-primary" onClick={() => setDetailRow(null)}>关闭</button>

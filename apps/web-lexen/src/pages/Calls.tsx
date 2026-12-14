@@ -42,6 +42,7 @@ export function CallsPage({ data, space, page, onNavigate, onToast, onRefresh, i
   const badges = pageBadges(data);
   const canReconcile = hasPermission(data.actor as Member, 'finance.write');
   const { run, dialog, previewing } = useCommands({
+    data,
     refresh: async () => {
       setRefreshTick(tick => tick + 1);
       return onRefresh ? onRefresh() : true;
@@ -179,7 +180,7 @@ export function CallsPage({ data, space, page, onNavigate, onToast, onRefresh, i
     <section className="card" aria-label="筛选条件">
       <div className="card-body tight">
         <div className="filters">
-          <div className="field span-4">
+          <div className="field span-6">
             <span className="label">时间范围</span>
             <div className="seg" role="group" aria-label="时间范围">
               {([['today', '今天'], ['7', '近 7 天'], ['30', '近 30 天'], ['all', '全部'], ['custom', '自定义']] as [Preset, string][]).map(([value, label]) =>
@@ -188,14 +189,14 @@ export function CallsPage({ data, space, page, onNavigate, onToast, onRefresh, i
             </div>
           </div>
           {filters.preset === 'custom' && <>
-            <div className="field span-4"><span className="label">完成时间从</span>
+            <div className="field span-6"><span className="label">完成时间从</span>
               <DateField id="calls-from" mode="datetime" value={filters.from} onChange={value => setFilters(c => ({ ...c, from: value }))} compact placeholder="不限起始时间" />
             </div>
-            <div className="field span-4"><span className="label">完成时间至</span>
+            <div className="field span-6"><span className="label">完成时间至</span>
               <DateField id="calls-to" mode="datetime" value={filters.to} onChange={value => setFilters(c => ({ ...c, to: value }))} compact placeholder="不限截止时间" />
             </div>
           </>}
-          <label className="field span-4"><span className="label">请求编号（精确）</span>
+          <label className="field span-6"><span className="label">请求编号（精确）</span>
             <input className="input" value={filters.requestId} placeholder="request-…"
               onChange={event => setFilters(current => ({ ...current, requestId: event.target.value }))}
               onKeyDown={event => { if (event.key === 'Enter') applySearch(); }} />
@@ -403,7 +404,7 @@ function CallDetail({ requestId, data, canReconcile, onReconcile, onClose }: {
   const service = log?.admission?.route?.serviceId ? data.services.find(item => item.id === log.admission?.route?.serviceId)?.name : undefined;
   const pool = log?.admission?.route?.poolId ? data.pools.find(item => item.id === log.admission?.route?.poolId)?.name : undefined;
 
-  return <Modal title="调用详情" onClose={onClose} wide footer={<>
+  return <Modal title="调用详情" subtitle={`请求编号 ${requestId}`} icon="activity" onClose={onClose} wide footer={<>
     <span className="foot-note">结论在前，分组在后；未知值不写成 0。</span>
     <div className="foot-actions">
       {log?.billableState === 'pending_review' && canReconcile && <button type="button" className="btn btn-primary" onClick={() => onReconcile(log)}>核对并结算</button>}

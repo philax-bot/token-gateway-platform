@@ -20,7 +20,7 @@ export function SettingsPage({ data, page, space, onNavigate, onRefresh, onToast
   const actor = data.actor as Member;
   const canRead = hasPermission(actor, 'audit.read');
   const admin = hasPermission(actor, 'administration.manage');
-  const { run, dialog, previewing } = useCommands({ refresh: onRefresh, notify: onToast });
+  const { run, dialog, previewing } = useCommands({ data, refresh: onRefresh, notify: onToast });
 
   const [editing, setEditing] = useState<'name' | 'defaults' | 'rate' | 'retention' | null>(null);
   const [draft, setDraft] = useState<FormValues>({});
@@ -43,7 +43,7 @@ export function SettingsPage({ data, page, space, onNavigate, onRefresh, onToast
   const limitsText = (limits: PlatformSnapshot['settings']['limits']) => limits.mode === 'none' ? '不额外限制'
     : limits.mode === 'inherit' ? '继承默认保护'
       : [['RPM', limits.rpm], ['TPM', limits.tpm], ['并发', limits.concurrency], ['单次输出', limits.maxOutputTokens]]
-        .filter(([, v]) => v !== undefined).map(([k, v]) => `${k} ${v}`).join(' · ') || '未设置数值';
+        .filter(([, v]) => v !== undefined).map(([k, v]) => `${k} ${integer(Number(v))}`).join(' · ') || '未设置数值';
 
   async function inspectRetention() {
     if (!admin) return;
@@ -282,7 +282,7 @@ export function SettingsPage({ data, page, space, onNavigate, onRefresh, onToast
             ]}
       initial={draft} submitLabel="预览并保存" onSubmit={submitEditor} onClose={() => setEditing(null)} />}
 
-    {auditDetail && <Modal title={`操作记录 · ${auditDetail.actionName}`} wide onClose={() => setAuditDetail(null)}
+    {auditDetail && <Modal title={`操作记录 · ${auditDetail.actionName}`} subtitle={`${auditDetail.actorName} · ${dateTime(auditDetail.createdAt)}`} icon="shield" wide onClose={() => setAuditDetail(null)}
       footer={<div className="foot-actions"><button type="button" className="btn" onClick={() => setAuditDetail(null)}>关闭</button></div>}>
       <div className="detail-groups">
         <section className="detail-group">

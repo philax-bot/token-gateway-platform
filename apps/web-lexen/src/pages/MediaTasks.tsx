@@ -145,7 +145,7 @@ export function MediaTasksPage({ data, page, space, active, onNavigate, onToast 
       {result?.nextCursor && <button type="button" className="btn btn-sm" onClick={() => setCursor(result.nextCursor!)}>加载更早任务</button>}
     </div>}
 
-    {cancelling && <Modal title="请求供应商取消视频任务" onClose={() => !cancelBusy && setCancelling(null)}
+    {cancelling && <Modal title="请求供应商取消视频任务" icon="video" tone="danger" size="sm" onClose={() => !cancelBusy && setCancelling(null)}
       footer={<div className="foot-actions">
         <button type="button" className="btn" disabled={cancelBusy} onClick={() => setCancelling(null)}>返回</button>
         <button type="button" className="btn btn-danger" disabled={cancelBusy} onClick={() => void confirmCancel()}>{cancelBusy ? '请求中…' : '确认请求取消'}</button>

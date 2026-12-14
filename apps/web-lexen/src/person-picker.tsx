@@ -108,7 +108,7 @@ function PersonPicker({ scope, projectId, multiple, initial, onClose, onConfirm 
       .finally(() => setBusy(false));
   }
 
-  return <Modal title={multiple ? '选择人员（可多选）' : '选择人员'} onClose={onClose} wide
+  return <Modal title={multiple ? '选择人员（可多选）' : '选择人员'} subtitle="仅显示当前账号可见范围，确认后回填到表单。" icon="users" onClose={onClose} wide
     footer={<><span className="foot-note">已选 {selected.length} 人 · 仅显示当前账号可见范围</span>
       <div className="foot-actions">
         <button type="button" className="btn" onClick={onClose}>取消</button>

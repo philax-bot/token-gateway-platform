@@ -55,7 +55,7 @@ export function CapacityPage({ data, page, space, onNavigate, onRefresh, onToast
   const canRead = hasPermission(actor, 'models.read');
   const canWrite = hasPermission(actor, 'models.write');
   const admin = hasPermission(actor, 'administration.manage');
-  const { run, dialog, previewing } = useCommands({ refresh: onRefresh, notify: onToast });
+  const { run, dialog, previewing } = useCommands({ data, refresh: onRefresh, notify: onToast });
 
   const [editing, setEditing] = useState<
     | { kind: 'defaults'; draft: FormValues }

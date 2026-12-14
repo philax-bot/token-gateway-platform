@@ -24,7 +24,7 @@ export function KeysPage({ data, page, space, onNavigate, onRefresh, onToast }: 
 }) {
   const area = areaOf(page, space);
   const badges = pageBadges(data);
-  const { run, dialog, previewing } = useCommands({ refresh: onRefresh, notify: onToast });
+  const { run, dialog, previewing } = useCommands({ data, refresh: onRefresh, notify: onToast });
   const [query, setQuery] = useState('');
   const [status, setStatus] = useState('');
   const [purpose, setPurpose] = useState('');
@@ -159,8 +159,8 @@ export function KeysPage({ data, page, space, onNavigate, onRefresh, onToast }: 
               <td><Pill tone={key.status === 'revoked' ? 'bad' : key.status === 'disabled' ? 'neutral' : expired ? 'warn' : 'ok'}>
                 {key.status === 'revoked' ? '已吊销' : key.status === 'disabled' ? '已停用' : expired ? '已过期' : '有效'}
               </Pill></td>
-              <td><div className="mono">{date(key.expiresAt)}</div><div className="cell-sub">{expired ? '已过期' : relative(key.expiresAt)}</div></td>
-              <td><div className="cell-sub">{key.lastUsedAt ? dateTime(key.lastUsedAt) : '从未使用'}</div></td>
+              <td className="nowrap"><div className="mono">{date(key.expiresAt)}</div><div className="cell-sub">{expired ? '已过期' : relative(key.expiresAt)}</div></td>
+              <td className="nowrap"><div className="cell-sub">{key.lastUsedAt ? dateTime(key.lastUsedAt) : '从未使用'}</div></td>
               <td className="col-actions"><div className="row-actions" style={{ justifyContent: 'flex-end' }}>
                 {key.status === 'active' && manageable && <button type="button" className="link-btn" onClick={() => setManaging({ key, status: 'disabled', draft: { reason: '' } })}>停用</button>}
                 {key.status === 'disabled' && manageable && <button type="button" className="link-btn" onClick={() => setManaging({ key, status: 'active', draft: { reason: '' } })}>恢复</button>}
@@ -238,22 +238,24 @@ export function KeysPage({ data, page, space, onNavigate, onRefresh, onToast }: 
       note={managing.status === 'revoked' ? '吊销不可恢复。' : '变更立即生效。'}
       onSubmit={changeStatus} onClose={() => setManaging(null)} />}
 
-    {secret && <Modal title="密钥已签发" onClose={() => setSecret(null)} footer={<>
+    {secret && <Modal title="密钥已签发" subtitle="完整密钥仅显示这一次，请立即保存到凭据管理工具。" icon="key" onClose={() => setSecret(null)} footer={<>
       <span className="foot-note">关闭后无法再次查看完整值。</span>
       <div className="foot-actions">
         <button type="button" className="btn" onClick={() => { void navigator.clipboard?.writeText(secret.secret); onToast('已复制完整密钥。'); }}>复制密钥</button>
         <button type="button" className="btn btn-primary" onClick={() => setSecret(null)}>我已保存</button>
       </div>
     </>}>
-      <p className="secondary">请立即保存到受控的凭据管理工具。密钥只显示这一次。</p>
       <code className="key-secret">{secret.secret}</code>
-      <dl className="key-facts">
-        <div><dt>名称</dt><dd>{secret.key.name}</dd></div>
-        <div><dt>用途</dt><dd>{purposeLabel[secret.key.purpose]}</dd></div>
-        <div><dt>脱敏标识</dt><dd className="mono">{secret.key.masked}</dd></div>
-        <div><dt>到期</dt><dd>{date(secret.key.expiresAt)}</dd></div>
-      </dl>
-      <div className="notice is-warn" style={{ marginTop: 12 }}>不要把它写进仓库、聊天记录或截图。怀疑泄露时立即吊销并重新签发。</div>
+      <section className="detail-group">
+        <div className="detail-head">密钥摘要</div>
+        <dl className="detail-list">
+          <div><dt>名称</dt><dd>{secret.key.name}</dd></div>
+          <div><dt>扣费用途</dt><dd>{purposeLabel[secret.key.purpose]}</dd></div>
+          <div><dt>脱敏标识</dt><dd className="mono">{secret.key.masked}</dd></div>
+          <div><dt>到期时间</dt><dd className="mono">{date(secret.key.expiresAt)}</dd></div>
+        </dl>
+      </section>
+      <div className="notice is-warn">不要将密钥写入代码仓库、聊天记录或截图；怀疑泄露时请立即吊销并重新签发。</div>
     </Modal>}
     {dialog}
   </>;

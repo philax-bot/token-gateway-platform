@@ -29,7 +29,7 @@ export function OverviewPage({ data, onNavigate, space, page, onRefresh }: {
       ? { eyebrow: '待生效处理', title: '有已批准事项尚未生效', lead: '检查失败原因并修正执行参数，再次执行后额度或模型权益才会写入。', page: 'approvals', label: '处理未生效申请' }
       : actionable.length
         ? { eyebrow: '待你审批', title: '有新的申请等待决定', lead: '查看申请人的用途、金额与到期日，决定是否批准；批准后单独执行生效。', page: 'approvals', label: '处理申请与审批' }
-        : { eyebrow: '日常运营', title: '让同事开始使用 AI', lead: '选择人员和现有方案，确认后开通。开通结果会告诉你接下来该做什么。', page: 'onboarding', label: '为同事开通' };
+        : { eyebrow: '日常运营', title: '让同事开始使用 AI', lead: '选择人员和现有方案，确认后开通。开通结果会告诉你接下来该做什么。', page: 'onboarding', label: '为人员开通' };
 
   const content = <div className="overview">
     <PageHead

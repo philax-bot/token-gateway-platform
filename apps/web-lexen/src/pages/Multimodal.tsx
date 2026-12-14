@@ -3,7 +3,7 @@ import { MODEL_KINDS, type ModelKind, type PlatformSnapshot } from '@ai-gateway/
 import { api, gatewayBaseUrl, gatewayFailureMessage, onlineCredential, type OnlineQuote } from '../api';
 import { AreaNav, EmptyState, Field, PageHead, Pill } from '../ui';
 import { areaOf, pageBadges, type Space } from '../nav';
-import { money, todayStamp } from '../format';
+import { money } from '../format';
 
 type MediaKind = Exclude<ModelKind, 'chat'>;
 const paths: Record<MediaKind, string> = {
@@ -118,9 +118,7 @@ export function MultimodalPage({ data, page, space, onNavigate, onRefresh, onToa
     }
   }
 
-  const head = <PageHead icon="image" title="多模态工作台" sub="用同一份额度处理图片、向量、重排、语音与异步视频生成，先预估再执行。"
-    meta={<div className="page-meta"><span className="meta-dot" aria-hidden="true" />个人空间<span className="meta-right">{todayStamp()}</span></div>}
-    actions={<button type="button" className="btn" onClick={() => onNavigate('media-tasks')}>视频任务中心</button>} />;
+  const head = <PageHead icon="image" title="多模态工作台" sub="用同一份额度处理图片、向量、重排、语音与异步视频生成，先预估再执行。" />;
 
   if (!purpose) {
     const empty = <div className="stack">{head}<div className="card"><EmptyState icon="image" title="当前没有可用用途"

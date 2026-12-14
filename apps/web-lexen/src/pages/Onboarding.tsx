@@ -6,7 +6,7 @@ import { PersonField } from '../person-picker';
 import { EditorDialog, type FormValues } from '../editor';
 import { useCommands } from '../commands';
 import { areaOf, pageBadges, type Space } from '../nav';
-import { date, money, todayStamp } from '../format';
+import { date, money } from '../format';
 
 const DRAFT_KEY = 'signal-atlas.lexen.onboarding-draft';
 
@@ -37,7 +37,7 @@ export function OnboardingPage({ data, page, space, onNavigate, onRefresh, onToa
 }) {
   const area = areaOf(page, space);
   const badges = pageBadges(data);
-  const { run, dialog, previewing } = useCommands({ refresh: onRefresh, notify: onToast });
+  const { run, dialog, previewing } = useCommands({ data, refresh: onRefresh, notify: onToast });
   const initialDraft = loadDraft();
   const [step, setStep] = useState(initialDraft?.step ?? 1);
   const [people, setPeople] = useState<string[]>(initialDraft?.people ?? []);
@@ -103,9 +103,7 @@ export function OnboardingPage({ data, page, space, onNavigate, onRefresh, onToa
   }
 
   const content = <div className="stack">
-    <PageHead icon="userPlus" title="为人员开通" sub="选择人员和方案，确认金额与到期日后开通。开通不创建密钥，也不迁移已有权益。"
-      meta={<div className="page-meta"><span className="meta-dot" aria-hidden="true" />运营空间<span className="meta-right">{todayStamp()}</span></div>}
-      actions={<button type="button" className="btn" onClick={() => onNavigate('plans')}>开通方案</button>} />
+    <PageHead icon="userPlus" title="为人员开通" sub="选择人员和方案，确认金额与到期日后开通。开通不创建密钥，也不迁移已有权益。" />
 
     {restored && <div className="notice is-info">
       已恢复上次未完成的开通进度（已选 {people.length} 人）。

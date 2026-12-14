@@ -40,7 +40,7 @@ export function ApprovalsPage({ data, page, space, onNavigate, onRefresh, onToas
 }) {
   const area = areaOf(page, space);
   const badges = pageBadges(data);
-  const { run, dialog, previewing } = useCommands({ refresh: onRefresh, notify: onToast });
+  const { run, dialog, previewing } = useCommands({ data, refresh: onRefresh, notify: onToast });
   const actor = data.actor.id;
   const approvals = data.approvals as ApprovalRow[];
   const actionable = (approval: ApprovalRow) => ['pending', 'approved', 'failed'].includes(approval.status);

@@ -8,7 +8,7 @@ import { EditorDialog, type FieldSpec, type FormValues } from '../editor';
 import { useCommands } from '../commands';
 import { AreaNav, EmptyState, Modal, PageHead, Pill, StatStrip } from '../ui';
 import { areaOf, pageBadges, type Space } from '../nav';
-import { dateTime, integer, money, todayStamp } from '../format';
+import { dateTime, integer, money } from '../format';
 
 export function ModelsPage({ data, page, space, onNavigate, onRefresh, onToast }: {
   data: PlatformSnapshot; page: string; space: Space;
@@ -21,7 +21,7 @@ export function ModelsPage({ data, page, space, onNavigate, onRefresh, onToast }
   const canWrite = hasPermission(actor, 'models.write');
   const canVerify = hasPermission(actor, 'verification.run');
   const canPrice = hasPermission(actor, 'pricing.write');
-  const { run, dialog, previewing } = useCommands({ refresh: onRefresh, notify: onToast });
+  const { run, dialog, previewing } = useCommands({ data, refresh: onRefresh, notify: onToast });
 
   const [checkingId, setCheckingId] = useState<string | null>(null);
   const [verifyNotice, setVerifyNotice] = useState<{ tone: 'ok' | 'warn' | 'bad'; text: string } | null>(null);
@@ -95,7 +95,7 @@ export function ModelsPage({ data, page, space, onNavigate, onRefresh, onToast }
     const list: FieldSpec[] = [];
     if (!pricesOnly) {
       list.push(
-        { key: 'name', label: '服务名称', required: true, placeholder: '例如：DeepSeek 官方接口' },
+        { key: 'name', label: '服务名称', section: '基础接入与凭据', required: true, placeholder: '例如：DeepSeek 官方接口' },
         {
           key: 'providerId', label: '供应商', type: 'select', required: true,
           options: providers.map(p => ({ value: p.id, label: p.name })),
@@ -128,14 +128,14 @@ export function ModelsPage({ data, page, space, onNavigate, onRefresh, onToast }
       for (const id of selectedDefs) {
         const def = data.definitions.find(d => d.id === id);
         if (!def) continue;
-        if (!pricesOnly) list.push({ key: `upstream:${id}`, label: `${def.name} · 上游模型标识`, required: true });
+        if (!pricesOnly) list.push({ key: `upstream:${id}`, label: '上游模型标识', section: `模型映射与计价 · ${def.name}`, required: true, full: true });
         list.push(
-          { key: `input:${id}`, label: `${def.name} · 输入基准价（元/百万Token）`, type: 'number', step: '0.000001', help: '免费填 0，未确认留空。' },
-          { key: `output:${id}`, label: `${def.name} · 输出基准价（元/百万Token）`, type: 'number', step: '0.000001' },
-          { key: `cached:${id}`, label: `${def.name} · 缓存输入基准价`, type: 'number', step: '0.000001' },
-          { key: `costInput:${id}`, label: `${def.name} · 输入成本价（必填）`, type: 'number', step: '0.000001', required: true },
-          { key: `costOutput:${id}`, label: `${def.name} · 输出成本价（必填）`, type: 'number', step: '0.000001', required: true },
-          { key: `costCached:${id}`, label: `${def.name} · 缓存输入成本价（必填）`, type: 'number', step: '0.000001', required: true },
+          { key: `input:${id}`, label: '输入基准价（元/百万Token）', section: pricesOnly ? `计价调整 · ${def.name}` : `模型映射与计价 · ${def.name}`, type: 'number', step: '0.000001', help: '免费填 0，未确认留空。' },
+          { key: `output:${id}`, label: '输出基准价（元/百万Token）', section: pricesOnly ? `计价调整 · ${def.name}` : `模型映射与计价 · ${def.name}`, type: 'number', step: '0.000001' },
+          { key: `cached:${id}`, label: '缓存输入基准价（元/百万Token）', section: pricesOnly ? `计价调整 · ${def.name}` : `模型映射与计价 · ${def.name}`, type: 'number', step: '0.000001' },
+          { key: `costInput:${id}`, label: '输入成本价（必填）', section: pricesOnly ? `计价调整 · ${def.name}` : `模型映射与计价 · ${def.name}`, type: 'number', step: '0.000001', required: true },
+          { key: `costOutput:${id}`, label: '输出成本价（必填）', section: pricesOnly ? `计价调整 · ${def.name}` : `模型映射与计价 · ${def.name}`, type: 'number', step: '0.000001', required: true },
+          { key: `costCached:${id}`, label: '缓存输入成本价（必填）', section: pricesOnly ? `计价调整 · ${def.name}` : `模型映射与计价 · ${def.name}`, type: 'number', step: '0.000001', required: true },
         );
       }
     }
@@ -202,11 +202,7 @@ export function ModelsPage({ data, page, space, onNavigate, onRefresh, onToast }
 
   const content = <div className="stack">
     <PageHead icon="server" title="模型服务" sub="接入上游服务，管理模型映射、计费与上游成本单价及连接验证。通过验证且价格完整后，前往模型池开放。"
-      meta={<div className="page-meta"><span className="meta-dot" aria-hidden="true" />运营空间<span className="meta-right">{todayStamp()}</span></div>}
-      actions={<>
-        <button type="button" className="btn" onClick={() => onNavigate('pools')}>模型池</button>
-        {canWrite && <button type="button" className="btn btn-primary" onClick={() => openEditor()}>接入模型服务</button>}
-      </>} />
+      actions={canWrite ? <button type="button" className="btn btn-primary" onClick={() => openEditor()}>接入模型服务</button> : undefined} />
 
     {verifyNotice && <div className={`notice ${verifyNotice.tone === 'ok' ? 'is-ok' : verifyNotice.tone === 'bad' ? 'is-danger' : 'is-warn'}`} role="status">{verifyNotice.text}</div>}
 
@@ -274,23 +270,25 @@ export function ModelsPage({ data, page, space, onNavigate, onRefresh, onToast }
       note="Token 模型的输入、输出、缓存输入成本价必填（免费填 0）；变更仅影响新请求。"
       onSubmit={saveService} onClose={() => setEditing(null)} />}
 
-    {historyModal && <Modal title={`连接验证记录 · ${historyModal.name}`} wide onClose={() => setHistoryModal(null)}
+    {historyModal && <Modal title={`连接验证记录 · ${historyModal.name}`} subtitle="验证流量由平台承担内部诊断成本，不扣用户或项目额度。" icon="server" wide onClose={() => setHistoryModal(null)}
       footer={<div className="foot-actions"><button type="button" className="btn" onClick={() => setHistoryModal(null)}>关闭</button></div>}>
-      <div className="table-scroll"><table>
-        <thead><tr><th scope="col">开始时间</th><th scope="col">运行状态</th><th scope="col">通过 / 失败</th><th scope="col">配置版本</th><th scope="col" className="num">内部诊断成本</th></tr></thead>
-        <tbody>{historyModal.runs.map(r => {
-          const s = summarizeVerification(r);
-          return <tr key={r.id}>
-            <td className="mono">{dateTime(r.startedAt)}</td>
-            <td><Pill tone={r.state === 'completed' && s.failed === 0 ? 'ok' : 'warn'}>{r.state === 'completed' ? '已完成' : r.state === 'running' ? '验证中' : r.state}</Pill></td>
-            <td className="mono">{s.passed} / {s.failed}</td>
-            <td className="mono">v{r.configVersion}</td>
-            <td className="num mono">{s.internalCost === null ? '未知' : money(s.internalCost)}</td>
-          </tr>;
-        })}
-        {!historyModal.runs.length && <tr><td className="empty" colSpan={5}>还没有验证记录。</td></tr>}
-        </tbody>
-      </table></div>
+      <section className="detail-group">
+        <div className="table-scroll"><table>
+          <thead><tr><th scope="col">开始时间</th><th scope="col">运行状态</th><th scope="col">通过 / 失败</th><th scope="col">配置版本</th><th scope="col" className="num">内部诊断成本</th></tr></thead>
+          <tbody>{historyModal.runs.map(r => {
+            const s = summarizeVerification(r);
+            return <tr key={r.id}>
+              <td className="mono">{dateTime(r.startedAt)}</td>
+              <td><Pill tone={r.state === 'completed' && s.failed === 0 ? 'ok' : 'warn'}>{r.state === 'completed' ? '已完成' : r.state === 'running' ? '验证中' : r.state}</Pill></td>
+              <td className="mono">{s.passed} / {s.failed}</td>
+              <td className="mono">v{r.configVersion}</td>
+              <td className="num mono">{s.internalCost === null ? '未知' : money(s.internalCost)}</td>
+            </tr>;
+          })}
+          {!historyModal.runs.length && <tr><td className="empty" colSpan={5}>还没有验证记录。</td></tr>}
+          </tbody>
+        </table></div>
+      </section>
     </Modal>}
     {dialog}
   </>;

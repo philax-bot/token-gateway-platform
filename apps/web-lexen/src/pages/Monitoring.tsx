@@ -27,7 +27,7 @@ export function MonitoringPage({ data, page, space, active, onNavigate, onRefres
   const actor = data.actor as Member;
   const canRead = hasPermission(actor, 'monitoring.read');
   const canWrite = hasPermission(actor, 'monitoring.write');
-  const { run, dialog } = useCommands({ refresh: onRefresh, notify: onToast });
+  const { run, dialog } = useCommands({ data, refresh: onRefresh, notify: onToast });
 
   const [report, setReport] = useState<MonitorSnapshot | null>(null);
   const [error, setError] = useState('');

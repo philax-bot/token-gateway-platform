@@ -20,7 +20,7 @@ export function ProvidersPage({ data, page, space, onNavigate, onRefresh, onToas
   const actor = data.actor as Member;
   const canRead = hasPermission(actor, 'models.read');
   const canWrite = hasPermission(actor, 'models.write');
-  const { run, dialog, previewing } = useCommands({ refresh: onRefresh, notify: onToast });
+  const { run, dialog, previewing } = useCommands({ data, refresh: onRefresh, notify: onToast });
 
   const [query, setQuery] = useState('');
   const [connection, setConnection] = useState('');
@@ -164,7 +164,7 @@ export function ProvidersPage({ data, page, space, onNavigate, onRefresh, onToas
     ? <div className="page-with-nav"><AreaNav area={area} page={page} badges={badges} onNavigate={onNavigate} /><div>{content}</div></div>
     : content}
 
-    {detailProvider && <Modal title={`供应商 · ${detailProvider.name}`} wide onClose={() => setDetailProvider(null)}
+    {detailProvider && <Modal title={`供应商 · ${detailProvider.name}`} subtitle={detailProvider.baseUrl || '未预设默认地址'} icon="globe" wide onClose={() => setDetailProvider(null)}
       footer={<div className="foot-actions">
         {canWrite && <button type="button" className="btn btn-danger" onClick={() => setDeleting({ provider: detailProvider, draft: { confirm: '' } })}>
           {isBuiltin(detailProvider.id) ? '恢复默认模板' : '删除供应商'}

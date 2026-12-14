@@ -1,5 +1,6 @@
-import { useId, useState, type ReactNode } from 'react';
+import { Fragment, useId, useState, type ReactNode } from 'react';
 import { DateField } from './date-field';
+import { type IconName } from './icons';
 import { MultiSelect, type Option } from './multi-select';
 import { PersonField } from './person-picker';
 import { PasswordInput, Modal } from './ui';
@@ -8,6 +9,7 @@ import type { PersonQuery } from './api';
 export type FieldSpec = {
   key: string;
   label: string;
+  section?: string;
   type?: 'text' | 'number' | 'textarea' | 'select' | 'date' | 'datetime' | 'multiple' | 'person' | 'password' | 'choice';
   required?: boolean;
   disabled?: boolean;
@@ -26,8 +28,8 @@ export type FieldSpec = {
 };
 export type FormValues = Record<string, string | string[]>;
 
-export function EditorDialog({ title, fields, initial, submitLabel = '保存', submitTone = 'primary', note, onSubmit, onClose, wide }: {
-  title: string; fields: FieldSpec[] | ((values: FormValues) => FieldSpec[]); initial: FormValues;
+export function EditorDialog({ title, subtitle, icon, fields, initial, submitLabel = '保存', submitTone = 'primary', note, onSubmit, onClose, wide }: {
+  title: string; subtitle?: string; icon?: IconName; fields: FieldSpec[] | ((values: FormValues) => FieldSpec[]); initial: FormValues;
   submitLabel?: string; submitTone?: 'primary' | 'danger'; note?: ReactNode;
   onSubmit: (values: FormValues) => Promise<unknown> | unknown; onClose: () => void; wide?: boolean;
 }) {
@@ -75,9 +77,10 @@ export function EditorDialog({ title, fields, initial, submitLabel = '保存', s
     }
   }
 
-  return <Modal title={title} onClose={onClose} wide={wide} footer={
+  return <Modal title={title} subtitle={subtitle} icon={icon ?? (submitTone === 'danger' ? 'shield' : 'sliders')}
+    tone={submitTone === 'danger' ? 'danger' : 'default'} onClose={onClose} wide={wide} footer={
     <>
-      <span className="foot-note">{note ?? '保存前会再核对一次权限与影响。'}</span>
+      <span className="foot-note">{note ?? '保存前会先预览权限与影响范围。'}</span>
       <div className="foot-actions">
         <button type="button" className="btn" onClick={onClose} disabled={busy}>取消</button>
         <button type="submit" form={formId} className={`btn ${submitTone === 'danger' ? 'btn-danger' : 'btn-primary'}`} disabled={busy}>
@@ -87,14 +90,17 @@ export function EditorDialog({ title, fields, initial, submitLabel = '保存', s
     </>
   }>
     <form id={formId} className="editor-grid" onSubmit={event => void submit(event)}>
-      {!visible.length && <p className="secondary">没有可填写的字段。</p>}
-      {visible.map(field => {
+      {!visible.length && <p className="secondary is-full">没有可填写的字段。</p>}
+      {visible.map((field, index) => {
         const value = current(field.key);
         const fieldError = errors[field.key];
         const fieldId = `${formId}-${field.key}`;
         const describedBy = fieldError ? `${fieldId}-error` : field.help ? `${fieldId}-help` : undefined;
         const full = field.full ?? (['textarea', 'date', 'datetime', 'multiple', 'person', 'choice'].includes(field.type ?? 'text'));
-        return <div className={`field ${full ? 'is-full' : ''}`} key={field.key}>
+        const showSection = field.section && (index === 0 || visible[index - 1]?.section !== field.section);
+        return <Fragment key={field.key}>
+          {showSection && <div className="editor-section">{field.section}</div>}
+          <div className={`field ${full ? 'is-full' : ''}`}>
           <label className="label" htmlFor={fieldId}>{field.label}{field.required && <span className="req" aria-hidden="true">*</span>}</label>
           {field.type === 'textarea' && <textarea id={fieldId} className={`textarea ${fieldError ? 'is-invalid' : ''}`} value={String(value)}
             placeholder={field.placeholder} disabled={field.disabled} aria-invalid={fieldError ? true : undefined} aria-describedby={describedBy}
@@ -131,7 +137,8 @@ export function EditorDialog({ title, fields, initial, submitLabel = '保存', s
             onChange={event => setValue(field, event.target.value)} />}
           {fieldError ? <span className="error" id={`${fieldId}-error`} role="alert">{fieldError}</span>
             : field.help ? <span className="help" id={`${fieldId}-help`}>{field.help}</span> : null}
-        </div>;
+        </div>
+        </Fragment>;
       })}
       {error && <div className="notice is-danger is-full" role="alert">{error}</div>}
     </form>

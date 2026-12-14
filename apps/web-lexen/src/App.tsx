@@ -139,7 +139,10 @@ export function App() {
 
   useEffect(() => {
     if (!snapshot) return;
-    const onHash = () => recordRoute(routeFromHash(snapshot.actor));
+    const onHash = () => {
+      recordRoute(routeFromHash(snapshot.actor));
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    };
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
   }, [snapshot, recordRoute]);
@@ -198,10 +201,10 @@ export function App() {
   const mounted = visited.some(item => routeKey(item) === routeKey(route)) ? visited : [...visited, route];
 
   return <div className="app">
-    <Rail areas={areas} page={route.page} badges={badges} space={route.space} canOperate={canOperate}
-      onNavigate={page => navigate(page)} onSwitchSpace={switchSpace} onHome={home} />
+    <Rail areas={areas} page={route.page} badges={badges} space={route.space}
+      onNavigate={page => navigate(page)} onHome={home} />
     <TopBar company={snapshot.settings.name}
-      areaLabel={area && area.label !== pageLabel(route.page) ? area.label : SPACE_LABEL[route.space]} page={route.page}
+      areaLabel={area && area.label !== pageLabel(route.page) ? area.label : ''} page={route.page}
       space={route.space} canOperate={canOperate} unread={badges.notifications ?? 0} actorName={actor.name}
       onSearch={() => setPaletteOpen(true)} onNavigate={(page, space) => navigate(page, space)} onSwitchSpace={switchSpace}
       onSignOut={() => void signOut()} onHome={home} />
@@ -293,11 +296,10 @@ function PageBody({ snapshot, route, active, navigate, notify, refresh, onlineRe
   }
 }
 
-/* ---------- 图标栏（底部只保留空间切换，去掉重复的通知铃铛与不可点头像） ---------- */
-function Rail({ areas, page, badges, space, canOperate, onNavigate, onSwitchSpace, onHome }: {
+/* ---------- 图标栏（顶栏已提供空间切换，侧栏只负责区域导航） ---------- */
+function Rail({ areas, page, badges, space, onNavigate, onHome }: {
   areas: ReturnType<typeof areasFor>; page: string; badges: Record<string, number>; space: Space;
-  canOperate: boolean;
-  onNavigate: (page: string) => void; onSwitchSpace: (space: Space) => void; onHome: () => void;
+  onNavigate: (page: string) => void; onHome: () => void;
 }) {
   return <aside className="rail" aria-label="主导航">
     <button type="button" className="rail-logo" aria-label="回到开始页" onClick={onHome}>
@@ -315,14 +317,6 @@ function Rail({ areas, page, badges, space, canOperate, onNavigate, onSwitchSpac
         </button>;
       })}
     </nav>
-    {canOperate && <div className="rail-foot">
-      <button type="button" className="rail-link"
-        aria-label={space === 'operations' ? '切换到个人空间' : '切换到运营空间'}
-        onClick={() => onSwitchSpace(space === 'operations' ? 'personal' : 'operations')}>
-        <Icon name={space === 'operations' ? 'wallet' : 'users'} size={19} />
-        <span className="rail-tip">{space === 'operations' ? '个人空间' : '运营空间'}</span>
-      </button>
-    </div>}
   </aside>;
 }
 
@@ -348,8 +342,10 @@ function TopBar({ company, areaLabel, page, space, canOperate, unread, actorName
   return <header className="topbar">
     <div className="crumb">
       <button type="button" className="crumb-home" aria-label="回到开始页" onClick={onHome}><Icon name="home" size={16} /></button>
-      <span className="crumb-area">{areaLabel}</span>
-      <span className="crumb-sep" aria-hidden="true">/</span>
+      {areaLabel && <>
+        <span className="crumb-area">{areaLabel}</span>
+        <span className="crumb-sep" aria-hidden="true">/</span>
+      </>}
       <span className="crumb-current">{pageLabel(page)}</span>
     </div>
     <span className="crumb-company" title={company}><i aria-hidden="true" />{company}</span>
@@ -419,17 +415,27 @@ function CommandPalette({ entries, onClose, onPick }: {
 
   return <div className="palette-scrim" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
     <div className="palette" role="dialog" aria-modal="true" aria-label="搜索页面">
-      <input ref={inputRef} value={query} onChange={event => setQuery(event.target.value)}
-        placeholder="搜索页面：调用记录、费用核对、我的额度…" aria-label="搜索页面" />
+      <div className="palette-head">
+        <Icon name="search" size={17} />
+        <input ref={inputRef} value={query} onChange={event => setQuery(event.target.value)}
+          placeholder="搜索页面：调用记录、费用核对、我的额度…" aria-label="搜索页面" />
+        <kbd>ESC</kbd>
+      </div>
       <div className="palette-list">
         {filtered.length ? filtered.map((entry, index) =>
           <button key={`${entry.space}/${entry.page}`} type="button" className={`palette-item ${index === active ? 'is-active' : ''}`}
             onMouseEnter={() => setActive(index)} onClick={() => onPick(entry)}>
-            <Icon name="arrowRight" size={14} />{entry.label}
+            <Icon name="arrowRight" size={14} />
+            <span className="palette-name">{entry.label}</span>
             {!IMPLEMENTED.has(entry.page) && <span className="tag">迁移中</span>}
             <span className="palette-group">{entry.group}</span>
           </button>)
           : <p className="palette-empty">没有匹配的页面。</p>}
+      </div>
+      <div className="palette-foot">
+        <span>↑↓ 选择</span>
+        <span>Enter 打开</span>
+        <span>Esc 关闭</span>
       </div>
     </div>
   </div>;

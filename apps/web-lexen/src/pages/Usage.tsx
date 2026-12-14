@@ -134,11 +134,7 @@ export function UsagePage({ data, page, space, onNavigate }: {
 
   const content = <div className="stack">
     <PageHead icon="chart" title="用量驾驶舱" sub="只统计已结束调用；待核对金额不计入确认收入，未知用量单列，不按 0 处理。"
-      meta={<div className="page-meta"><span className="meta-dot" aria-hidden="true" />运营空间<span className="meta-right">{todayStamp()}</span></div>}
-      actions={<>
-        <button type="button" className="btn" disabled={!value} onClick={exportSummary}><Icon name="download" size={15} />导出 CSV</button>
-        <button type="button" className="btn" onClick={() => onNavigate('leaderboard')}>完整排行榜</button>
-      </>} />
+      actions={<button type="button" className="btn" disabled={!value} onClick={exportSummary}><Icon name="download" size={15} />导出 CSV</button>} />
     {usage.filters}
     {usage.error && <div className="notice is-danger" role="alert">{usage.error}<button type="button" className="link-btn" onClick={usage.reload}>重试</button></div>}
     {usage.loading && !value && <p className="secondary">正在汇总调用记录…</p>}

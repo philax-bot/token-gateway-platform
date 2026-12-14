@@ -20,7 +20,7 @@ export function PoolsPage({ data, page, space, onNavigate, onRefresh, onToast }:
   const actor = data.actor as Member;
   const canRead = hasPermission(actor, 'models.read');
   const canWrite = hasPermission(actor, 'models.write');
-  const { run, dialog, previewing } = useCommands({ refresh: onRefresh, notify: onToast });
+  const { run, dialog, previewing } = useCommands({ data, refresh: onRefresh, notify: onToast });
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [capacity, setCapacity] = useState<CapacitySnapshot | null>(null);
