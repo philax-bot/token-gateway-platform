@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState } from 'react';
 import { MODEL_CAPABILITIES, MODEL_KINDS, type ModelCapability, type ModelKind, type PlatformSnapshot } from '@ai-gateway/contracts';
 import { Icon } from '../icons';
+import { Select } from '../select';
 import { AreaNav, EmptyState, PageHead, Pill } from '../ui';
 import { areaOf, pageBadges, type Space } from '../nav';
 import { integer, money } from '../format';
@@ -69,21 +70,20 @@ export function AvailablePage({ data, page, space, onNavigate, onUseModel, onToa
       <div className="card-body tight">
         <div className="available-bar">
           <label className="field"><span className="label">使用用途</span>
-            <select className="select" value={purpose?.id ?? ''} onChange={event => { setPurposeId(event.target.value); setSelected(''); }}>
-              {data.purposes.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-            </select>
+            <Select value={purpose?.id ?? ''} onChange={value => { setPurposeId(value); setSelected(''); }}
+              options={data.purposes.map(item => ({ value: item.id, label: item.name }))} />
           </label>
           <label className="field"><span className="label">模型类型</span>
-            <select className="select" value={kind} onChange={event => { setKind(event.target.value); setSelected(''); }}>
-              <option value="">全部类型</option>
-              {Object.entries(MODEL_KINDS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-            </select>
+            <Select value={kind} onChange={value => { setKind(value); setSelected(''); }} options={[
+              { value: '', label: '全部类型' },
+              ...Object.entries(MODEL_KINDS).map(([value, label]) => ({ value, label })),
+            ]} />
           </label>
           <label className="field"><span className="label">使用范围</span>
-            <select className="select" value={only} onChange={event => { setOnly(event.target.value); setSelected(''); }}>
-              <option value="">全部模型</option>
-              <option value="ready">仅可直接使用</option>
-            </select>
+            <Select value={only} onChange={value => { setOnly(value); setSelected(''); }} options={[
+              { value: '', label: '全部模型' },
+              { value: 'ready', label: '仅可直接使用' },
+            ]} />
           </label>
           <label className="field grow"><span className="label">搜索</span>
             <input className="input" value={query} placeholder="名称、标识、厂商或说明"

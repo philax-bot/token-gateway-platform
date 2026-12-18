@@ -1,10 +1,15 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { useFloatingPanel } from './floating';
 import { Icon } from './icons';
+import { Select } from './select';
 import { useEscapeLayer } from './ui';
 
 const WEEK = ['一', '二', '三', '四', '五', '六', '日'];
 const HOURS = Array.from({ length: 24 }, (_, i) => String(i).padStart(2, '0'));
 const MINUTES = Array.from({ length: 60 }, (_, i) => String(i).padStart(2, '0'));
+const HOUR_OPTIONS = HOURS.map(item => ({ value: item, label: item }));
+const MINUTE_OPTIONS = MINUTES.map(item => ({ value: item, label: item }));
 const pad = (value: number) => String(value).padStart(2, '0');
 const keyOf = (date: Date) => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 
@@ -35,8 +40,6 @@ export function DateField({ id, value, onChange, mode = 'date', placeholder, req
   const isDateTime = mode === 'datetime';
   const defaultPlaceholder = placeholder ?? (isDateTime ? '选择日期与时间' : '选择日期');
   const [open, setOpen] = useState(false);
-  const [flipUp, setFlipUp] = useState(false);
-  const [alignRight, setAlignRight] = useState(false);
   const today = keyOf(new Date());
   const datePart = value ? value.slice(0, 10) : '';
   const [cursor, setCursor] = useState(() => datePart || today);
@@ -52,6 +55,14 @@ export function DateField({ id, value, onChange, mode = 'date', placeholder, req
   const trigger = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
 
+  const dismiss = useCallback(() => setOpen(false), []);
+
+  const floating = useFloatingPanel(open, trigger, panel, {
+    preferredHeight: isDateTime ? 380 : 330,
+    fixedWidth: 288,
+    onDismiss: dismiss,
+  });
+
   const closeAndFocus = () => {
     setOpen(false);
     trigger.current?.focus();
@@ -62,20 +73,14 @@ export function DateField({ id, value, onChange, mode = 'date', placeholder, req
   useEffect(() => {
     if (!open) return;
     const outside = (event: PointerEvent) => {
-      if (!wrap.current?.contains(event.target as Node)) setOpen(false);
+      const target = event.target as Node | null;
+      if (wrap.current?.contains(target) || panel.current?.contains(target)) return;
+      if (target instanceof Element && target.closest('[data-floating-panel="select"]')) return;
+      setOpen(false);
     };
     document.addEventListener('pointerdown', outside);
     return () => document.removeEventListener('pointerdown', outside);
   }, [open]);
-
-  useLayoutEffect(() => {
-    if (!open || !trigger.current) return;
-    const rect = trigger.current.getBoundingClientRect();
-    const spaceBelow = window.innerHeight - rect.bottom;
-    const spaceRight = window.innerWidth - rect.left;
-    setFlipUp(spaceBelow < (isDateTime ? 380 : 330) && rect.top > spaceBelow);
-    setAlignRight(spaceRight < 296 && rect.right > 296);
-  }, [open, isDateTime]);
 
   function openPanel() {
     if (disabled) return;
@@ -108,7 +113,7 @@ export function DateField({ id, value, onChange, mode = 'date', placeholder, req
   }
 
   const move = (event: React.KeyboardEvent) => {
-    if ((event.target as HTMLElement).tagName === 'SELECT') return;
+    if ((event.target as HTMLElement).closest('.date-time')) return;
     const shifts: Record<string, number> = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 };
     if (event.key in shifts) {
       event.preventDefault();
@@ -136,7 +141,7 @@ export function DateField({ id, value, onChange, mode = 'date', placeholder, req
   return <div className="date-field" ref={wrap}>
     <div className="date-trigger-wrap">
       <button type="button" id={id} ref={trigger}
-        className={`date-trigger ${compact ? 'is-compact' : ''} ${invalid ? 'is-invalid' : ''} ${value && !disabled ? 'has-clear' : ''}`}
+        className={`date-trigger ${open ? 'is-open' : ''} ${compact ? 'is-compact' : ''} ${invalid ? 'is-invalid' : ''} ${value && !disabled ? 'has-clear' : ''}`}
         aria-haspopup="dialog" aria-expanded={open} aria-required={required} aria-invalid={invalid || undefined}
         aria-describedby={describedBy} disabled={disabled}
         onClick={() => open ? setOpen(false) : openPanel()}
@@ -152,7 +157,8 @@ export function DateField({ id, value, onChange, mode = 'date', placeholder, req
       {value && !disabled && <button type="button" className="date-clear-btn" aria-label="清除日期"
         onClick={event => { event.stopPropagation(); onChange(''); trigger.current?.focus(); }}>×</button>}
     </div>
-    {open && <div className={`date-panel ${flipUp ? 'is-up' : ''} ${alignRight ? 'is-right' : ''}`}
+    {open && createPortal(<div className={`date-panel is-portaled ${floating.flipUp ? 'is-up' : ''}`}
+      data-floating-panel="date" style={floating.style}
       role="dialog" aria-label={`${month.year} 年 ${month.month + 1} 月`} ref={panel} onKeyDown={move}>
       <div className="date-head">
         <button type="button" className="icon-btn" aria-label="上个月" onClick={() => setMonth(current => {
@@ -178,13 +184,9 @@ export function DateField({ id, value, onChange, mode = 'date', placeholder, req
       </div>
       {isDateTime && <div className="date-time">
         <span>时间</span>
-        <select aria-label="小时" value={hour} onChange={event => setHour(event.target.value)}>
-          {HOURS.map(item => <option key={item} value={item}>{item}</option>)}
-        </select>
+        <Select ariaLabel="小时" value={hour} options={HOUR_OPTIONS} onChange={setHour} mini searchable={false} menuMinWidth={72} />
         <span>:</span>
-        <select aria-label="分钟" value={minute} onChange={event => setMinute(event.target.value)}>
-          {MINUTES.map(item => <option key={item} value={item}>{item}</option>)}
-        </select>
+        <Select ariaLabel="分钟" value={minute} options={MINUTE_OPTIONS} onChange={setMinute} mini searchable={false} menuMinWidth={72} />
         <small>24 小时</small>
       </div>}
       <div className="date-foot">
@@ -203,6 +205,6 @@ export function DateField({ id, value, onChange, mode = 'date', placeholder, req
           {isDateTime && <button type="button" className="btn btn-sm btn-primary" onClick={confirmDateTime}>确定</button>}
         </div>
       </div>
-    </div>}
+    </div>, document.body)}
   </div>;
 }

@@ -1,0 +1,62 @@
+/* 模型服务向导与表格定价（复用 Lexen tokens 与 detail-group / steps 规范） */
+.service-editor { min-width: 0; flex: none; }
+.service-body { padding: 0; margin: 0; min-width: 0; border: 0; }
+.steps.in-modal { margin-bottom: 2px; }
+.steps.in-modal li { flex: 1 1 140px; }
+.steps.in-modal button { padding: 8px 11px; border-radius: 10px; }
+
+.service-tools, .service-actions { display: flex; align-items: center; gap: 8px 10px; flex-wrap: wrap; }
+.service-actions { justify-content: flex-end; }
+.service-tools .btn-sm { min-height: 34px; height: 34px; padding: 0 12px; }
+.service-tools .btn-sm.is-filter-on { border-color: #bcd2f8; background: var(--blue-soft); color: var(--navy); font-weight: 600; }
+.service-tools .input, .service-tools .select { height: 34px; min-height: 34px; padding: 0 10px; font-size: 13px; }
+.service-tools .select-wrap { width: auto; min-width: 116px; }
+.service-tools .select { padding-right: 30px; line-height: 32px; width: auto; min-width: 112px; }
+.service-tools .service-search-wrap { flex: 1 1 200px; min-width: 160px; max-width: 280px; }
+.service-tools .service-search-wrap .input { width: 100%; padding-left: 34px; }
+
+.bulk-bar {
+  display: flex; flex-direction: column; gap: 6px;
+  padding: 10px 14px; border: 1px solid #d9e6fd; border-radius: 12px; background: var(--blue-soft);
+}
+.bulk-count { font-size: 13px; color: var(--navy); font-weight: 650; white-space: nowrap; }
+.bulk-inline { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--ink-3); white-space: nowrap; }
+.bulk-inline .input { width: 68px; text-align: right; }
+.bulk-bar .input:not(.bulk-inline .input) { width: 102px; }
+.bulk-hint { font-size: 12px; color: var(--muted); }
+
+.service-grid .input, .service-grid .select { height: 34px; min-height: 34px; padding: 0 8px; min-width: 78px; font-variant-numeric: tabular-nums; font-size: 13px; }
+.service-grid .input:not(.upstream-id) { text-align: right; }
+.service-grid .upstream-id { min-width: 148px; }
+.service-grid .price-unit-select { margin-top: 6px; width: 100%; max-width: 150px; }
+.service-grid .input[aria-invalid="true"] { border-color: #e4a3a3; background: #fff9f9; }
+.service-editor .service-grid :is(th, td) { padding: 10px 8px; }
+.service-grid thead th[colspan] { text-align: center; border-inline: 1px solid var(--line); }
+.service-grid .price-name b { display: block; min-width: 112px; max-width: 200px; overflow-wrap: anywhere; font-weight: 650; color: var(--ink-3); }
+.service-grid tbody tr.is-row-selected { background: var(--blue-soft); }
+.service-grid tbody tr.is-row-selected td:first-child { box-shadow: inset 3px 0 var(--blue-2); }
+.service-grid tbody tr.ref-expand-row { background: #f8fbff; }
+.service-grid tbody tr.ref-expand-row:hover { background: #f8fbff; }
+.service-grid tbody tr.ref-expand-row td { padding: 10px 14px; }
+.service-grid tbody tr.ref-expand-row:not(.is-row-selected):hover td:first-child { box-shadow: none; }
+.service-grid .price-status-col { display: inline-flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+.service-grid .price-ref-links { display: inline-flex; align-items: center; gap: 8px; }
+.service-editor .field-label-row { flex-wrap: wrap; }
+.service-editor .table-scroll { max-width: 100%; overflow-x: auto; }
+
+@media (max-width: 680px) {
+  .service-editor .service-grid, .service-grid tbody { display: block; width: 100%; min-width: 0; }
+  .service-grid thead, .service-grid thead tr { display: block; }
+  .service-grid th:not(:first-child), .service-grid th:first-child:not(:has(input)) { display: none; }
+  .service-grid th:has(input) { display: block; text-align: left; }
+  .service-grid th:has(input)::after { content: ' 全选本组'; }
+  .service-grid .price-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); padding: 10px; border-top: 1px solid var(--line); }
+  .service-editor .price-row td { display: block; min-width: 0; padding: 5px; border: 0; white-space: normal; overflow-wrap: anywhere; }
+  .service-grid .price-row td:has(input[type=checkbox]) { grid-area: 1 / 1; align-self: center; z-index: 1; width: 28px; }
+  .service-grid .price-row .price-name { grid-area: 1 / 1 / 2 / 3; padding-left: 32px; }
+  .service-grid .price-row:not(:has(input[type=checkbox])) .price-name { padding-left: 5px; }
+  .service-grid .price-row .price-status { grid-area: 1 / 3; text-align: right; }
+  .service-grid .price-upstream { grid-column: 1 / -1; }
+  .service-grid td[data-label]::before { content: attr(data-label); display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+  .service-grid .input { min-width: 0; width: 100%; }
+}

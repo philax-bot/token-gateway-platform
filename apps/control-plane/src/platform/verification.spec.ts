@@ -1,6 +1,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { saveUpstreamCredential } from './upstream-credentials';
 import type { VerificationRun } from '@ai-gateway/contracts';
 import { summarizeVerification } from '@ai-gateway/contracts';
 import { DemoStore } from '../store/demo.store';
@@ -35,6 +36,54 @@ async function harness(handler: (request: IncomingMessage, response: ServerRespo
   });
   return { ledger, repository, platform, serviceId: service.id };
 }
+
+it('discovers draft models without generating, persisting secrets or changing verification', async () => {
+  const requests: string[] = [];
+  const h = await harness((req,res) => {
+    requests.push(`${req.method} ${req.url} ${req.headers.authorization}`);
+    res.end(JSON.stringify({data:[{id:'flash',name:'闪电',context_window:8192,other:'hidden'}, {id:'flash'}, null]}));
+  });
+  const before = (await h.repository.read()).services[0];
+  const draft = {serviceId:before.id,providerId:before.providerId ?? 'openai-compatible',baseUrl:before.baseUrl+'/v1',credentialMode:'inline',credentialSecret:'test-key'};
+  await expect(h.platform.discoverModels(operator,draft)).resolves.toEqual({items:[{id:'flash',name:'闪电',contextTokens:8192}]});
+  await expect(h.platform.discoverModels(operator,{...draft,baseUrl:before.baseUrl+'/other'})).rejects.toMatchObject({status:403});
+  expect(requests).toEqual(['GET /v1/models Bearer test-key']);
+  expect((await h.repository.read()).services[0]).toEqual(before);
+});
+
+it('uses the bound managed key only at the saved catalog endpoint', async () => {
+  vi.stubEnv('PLATFORM_CREDENTIAL_ENCRYPTION_KEY',Buffer.alloc(32,11).toString('base64'));
+  try {
+    const headers: (string | undefined)[] = [];
+    const h = await harness((req,res) => {
+      headers.push(req.headers.authorization);
+      res.end('{"data":[{"id":"chat"}]}');
+    });
+    await h.repository.transact(async tx => {
+      const service = tx.state.services[0];
+      service.providerId = 'deepseek';
+      service.credentialId = saveUpstreamCredential(tx.state,{name:'test',providerId:'deepseek',secret:'managed-key'}).id;
+    });
+    const service = (await h.repository.read()).services[0];
+    const draft = {serviceId:service.id,providerId:'deepseek',baseUrl:service.baseUrl,credentialMode:'managed',credentialId:service.credentialId};
+    await expect(h.platform.discoverModels(operator,draft)).resolves.toEqual({items:[{id:'chat'}]});
+    await expect(h.platform.discoverModels(operator,{...draft,baseUrl:service.baseUrl+'/other'})).rejects.toMatchObject({status:403});
+    expect(headers).toEqual(['Bearer managed-key']);
+  } finally { vi.unstubAllEnvs(); }
+});
+
+it('sanitizes upstream catalog errors and permits empty lists', async () => {
+  let failed = true;
+  const h = await harness((_req,res) => {
+    res.writeHead(failed ? 401 : 200);
+    res.end(failed ? 'private upstream response' : '{"data":[]}');
+  });
+  const service = (await h.repository.read()).services[0];
+  const draft = {serviceId:service.id,providerId:service.providerId ?? 'openai-compatible',baseUrl:service.baseUrl,credentialMode:'none'};
+  await expect(h.platform.discoverModels(operator,draft)).rejects.toThrow('上游鉴权失败，请检查密钥及模型目录权限。');
+  failed = false;
+  await expect(h.platform.discoverModels(operator,draft)).resolves.toEqual({items:[]});
+});
 
 const completion = (usage: unknown) => JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'ok' } }], usage });
 

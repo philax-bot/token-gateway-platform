@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Icon } from './icons';
+import { Select } from './select';
 import { Modal } from './ui';
 import { date } from './format';
 import { queryPeople, queryPersonOrganizations, type PersonOrganization, type PersonQuery, type PersonSummary } from './api';
@@ -121,10 +122,10 @@ function PersonPicker({ scope, projectId, multiple, initial, onClose, onConfirm 
           onChange={event => setQuery(event.target.value)} />
       </label>
       <label className="field"><span className="label">组织</span>
-        <select className="select" value={organizationId} onChange={event => setOrganizationId(event.target.value)}>
-          <option value="">全部组织</option>
-          {organizations.map(organization => <option key={organization.id} value={organization.id}>{organization.path || organization.name}</option>)}
-        </select>
+        <Select value={organizationId} onChange={setOrganizationId} options={[
+          { value: '', label: '全部组织' },
+          ...organizations.map(organization => ({ value: organization.id, label: organization.path || organization.name })),
+        ]} />
       </label>
       <label className="person-scope-toggle">
         <input type="checkbox" checked={includeChildren} onChange={event => setIncludeChildren(event.target.checked)} />包含下级

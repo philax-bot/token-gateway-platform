@@ -155,9 +155,9 @@ export function EmptyState({ icon = 'inbox', title, children, actions }: {
 }
 
 /* ---------- 弹窗 ---------- */
-export function Modal({ title, subtitle, icon, tone = 'default', onClose, children, footer, wide, size }: {
-  title: string; subtitle?: string; icon?: IconName; tone?: 'default' | 'danger';
-  onClose: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean; size?: 'sm' | 'md' | 'lg';
+export function Modal({ title, subtitle, icon, mark, tone = 'default', onClose, children, footer, wide, size }: {
+  title: string; subtitle?: string; icon?: IconName; mark?: ReactNode; tone?: 'default' | 'danger';
+  onClose: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean; size?: 'sm' | 'md' | 'lg' | 'xl';
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
@@ -196,7 +196,7 @@ export function Modal({ title, subtitle, icon, tone = 'default', onClose, childr
   return <div className="modal-scrim" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
     <div className={`modal is-${resolvedSize} ${tone === 'danger' ? 'is-danger' : ''}`} role="dialog" aria-modal="true" aria-labelledby={titleId} ref={ref}>
       <div className="modal-head">
-        {icon && <span className={`modal-mark ${tone === 'danger' ? 'is-danger' : ''}`} aria-hidden="true"><Icon name={icon} size={18} /></span>}
+        {mark ? mark : icon && <span className={`modal-mark ${tone === 'danger' ? 'is-danger' : ''}`} aria-hidden="true"><Icon name={icon} size={18} /></span>}
         <div className="modal-head-text">
           <h2 id={titleId}>{title}</h2>
           {subtitle && <p className="modal-sub">{subtitle}</p>}

@@ -1,5 +1,6 @@
 Provider brand assets sourced from Lobe Icons:
 https://github.com/lobehub/lobe-icons/tree/05260484d9f4de68f90cc87a634ae68fa4043efd/packages/static-svg/icons
+https://github.com/lobehub/lobe-icons/tree/c71762f85b4eb965f369de91a1063cd5cebbd623/packages/static-svg/icons
 
 The supplier logos identify their respective services. The marks belong to their respective owners.
 

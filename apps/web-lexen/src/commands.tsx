@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import {
-  MODEL_KINDS, ROUTING_STRATEGIES,
+  MODEL_KINDS, ROUTING_STRATEGIES, modelProviders,
   type GuardrailPolicy, type PlatformCommand, type PlatformSnapshot,
 } from '@ai-gateway/contracts';
 import { executeCommand, previewCommand, type Preview } from './api';
@@ -48,9 +48,9 @@ export function useCommands({ data, refresh, notify }: {
     setBusy(true);
     try {
       const result = await executeCommand({ ...pending.command, previewToken: pending.preview.previewToken });
+      await refresh();
       pending.resolve({ executed: true, result: result.result });
       setPending(null);
-      await refresh();
       if (pending.success) notify(pending.success);
     } catch (cause) {
       pending.reject(cause);
@@ -91,7 +91,13 @@ export function useCommands({ data, refresh, notify }: {
     </Modal>
     : null;
 
-  return { run, dialog, busy, error, previewing: pending !== null };
+  const serviceReview = pending && ['save.service', 'pricing.update'].includes(pending.command.type)
+    ? { content: <ImpactView command={pending.command} impact={pending.preview.impact} data={data} />, confirm, cancel, busy }
+    : null;
+  const poolReview = pending && pending.command.type === 'save.pool'
+    ? { content: <ImpactView command={pending.command} impact={pending.preview.impact} data={data} />, confirm, cancel, busy }
+    : null;
+  return { run, dialog, busy, error, previewing: pending !== null, serviceReview, poolReview };
 }
 
 /* ---------- 语义字典与对象解析 ---------- */
@@ -124,7 +130,9 @@ const COMMAND_TITLES: Record<string, string> = {
   'application.billing': '切换应用计费模式',
   'save.definition': '保存模型登记',
   'save.provider': '保存供应商',
+  'delete.provider': '删除 / 恢复供应商',
   'provider.delete': '删除 / 恢复供应商',
+  'credential.save': '维护上游凭据',
   'save.service': '保存模型服务',
   'pricing.update': '更新模型计价',
   'save.pool': '保存模型池',
@@ -156,7 +164,7 @@ const FIELD_LABELS: Record<string, string> = {
   providerId: '供应商', serviceId: '模型服务', sharedCapacityId: '共享容量组',
   modelId: '模型标识', kind: '类型', vendor: '厂商', contextTokens: '上下文上限',
   baseUrl: '服务地址', adapter: '接口适配器', kinds: '支持模型类型',
-  credentialId: '托管凭据', credentialRef: '沿用凭据', credentialSecret: '供应商密钥',
+  credentialId: '托管凭据', credentialRef: '沿用凭据', credentialSecret: '供应商密钥', secret: '上游凭据值',
   password: '登录密码', mappings: '模型映射与计价', decision: '审批决定',
   strategy: '路由策略', failureThreshold: '连续失败阈值', cooldownSeconds: '冷却时长',
   rpm: '每分钟请求数（RPM）', tpm: '每分钟 Token（TPM）', concurrency: '最大并发',
@@ -219,7 +227,7 @@ function appName(data: PlatformSnapshot | undefined, id: string): string {
   return data?.applications.find(item => item.id === id)?.name ?? id;
 }
 function providerName(data: PlatformSnapshot | undefined, id: string): string {
-  return data?.providers?.find(item => item.id === id)?.name ?? id;
+  return modelProviders(data?.providers).find(item => item.id === id)?.name ?? id;
 }
 function serviceName(data: PlatformSnapshot | undefined, id: string): string {
   return data?.services.find(item => item.id === id)?.name ?? id;
@@ -254,12 +262,13 @@ function describeRange(value: unknown, data?: PlatformSnapshot): string {
 function describeRouting(value: unknown): string {
   if (!value || typeof value !== 'object') return '—';
   const r = value as { strategy?: string; failureThreshold?: number; cooldownSeconds?: number };
-  const parts = [
-    r.strategy ? (ROUTING_STRATEGIES[r.strategy as keyof typeof ROUTING_STRATEGIES] ?? r.strategy) : '',
-    r.failureThreshold ? `连续失败 ${r.failureThreshold} 次切换` : '',
-    r.cooldownSeconds ? `冷却 ${r.cooldownSeconds} 秒` : '',
-  ].filter(Boolean);
-  return parts.join(' · ') || '默认路由策略';
+  const strategyName = r.strategy ? (ROUTING_STRATEGIES[r.strategy as keyof typeof ROUTING_STRATEGIES] ?? r.strategy) : '';
+  const isolation = typeof r.failureThreshold === 'number'
+    ? (r.failureThreshold > 0
+      ? `连续失败 ${r.failureThreshold} 次隔离${r.cooldownSeconds ? ` ${r.cooldownSeconds} 秒` : ''}`
+      : '故障隔离关闭')
+    : '';
+  return [strategyName, isolation].filter(Boolean).join(' · ') || '默认路由策略';
 }
 
 function describePlainObject(obj: Record<string, unknown>, data?: PlatformSnapshot): string {
@@ -271,7 +280,7 @@ function describePlainObject(obj: Record<string, unknown>, data?: PlatformSnapsh
 
 function formatPrimitive(key: string, value: unknown, data?: PlatformSnapshot): string {
   if (value === null || value === undefined || value === '') return '—';
-  if (key === 'password' || key === 'credentialSecret') return '已填写（加密保存，不展示明文）';
+  if (key === 'password' || key === 'credentialSecret' || key === 'secret') return '已填写（加密保存，不展示明文）';
   if (key === 'range') return describeRange(value, data);
   if (key === 'limits') return describeLimits(value);
   if (key === 'routing') return describeRouting(value);
@@ -572,27 +581,58 @@ export function ImpactView({ command, impact, data, danger }: {
     </section>);
   }
   if (Array.isArray(impact.servicePricing) && impact.servicePricing.length > 0) {
-    const rows = impact.servicePricing as { name: string; multiplier: number; beforeBase: string; afterBase: string; beforeCost: string; afterCost: string; effective: string }[];
+    const rows = impact.servicePricing as { definitionId: string; upstreamModel: string; name: string; multiplier: number; beforeBase: string; afterBase: string; beforeCost: string; afterCost: string; effective: string }[];
+    const isNewService = command.type === 'save.service' && !command.payload.id;
+    const allToken = rows.every(r =>
+      [r.beforeBase, r.afterBase, r.beforeCost, r.afterCost, r.effective].every(v => v === '未知' || v.includes('百万 Token')),
+    );
+    const compact = (value: string) => allToken ? value.replace(/\s*CNY\s*\/\s*百万\s*Token/g, '') : value;
+    const diffText = (before: string, after: string) => isNewService ? compact(after) : `${compact(before)} → ${compact(after)}`;
     blocks.push(<section className="detail-group" key="servicePricing">
-      <div className="detail-head">计价变更明细（元 / 百万 Token）</div>
+      <div className="detail-head">
+        <span>{isNewService ? '模型计价配置' : '计价变更明细'}{allToken ? '（元 / 百万 Token，输入 / 输出 / 缓存输入）' : ' · Token 价格依次为输入 / 输出 / 缓存输入'}</span>
+      </div>
       <div className="table-scroll"><table>
-        <thead><tr><th>模型 / 倍率</th><th>计费基准价（原 → 新）</th><th>上游成本价（原 → 新）</th><th>新请求生效价</th></tr></thead>
-        <tbody>{rows.map(r => <tr key={r.name}>
-          <td>{r.name} · ×{r.multiplier}</td>
-          <td className="mono">{r.beforeBase} → {r.afterBase}</td>
-          <td className="mono">{r.beforeCost} → {r.afterCost}</td>
-          <td className="mono">{r.effective}</td>
+        <thead><tr>
+          <th>模型 / 倍率</th>
+          <th>{isNewService ? '计费基准价' : '计费基准价（原 → 新）'}</th>
+          <th>{isNewService ? '上游成本价' : '上游成本价（原 → 新）'}</th>
+          <th>新请求生效价</th>
+        </tr></thead>
+        <tbody>{rows.map(r => <tr key={r.definitionId}>
+          <td>
+            <div className="cell-main nowrap">{r.name} <span className="muted">×{r.multiplier}</span></div>
+            <div className="cell-sub mono">{r.upstreamModel}</div>
+          </td>
+          <td className="mono nowrap">{diffText(r.beforeBase, r.afterBase)}</td>
+          <td className="mono nowrap">{diffText(r.beforeCost, r.afterCost)}</td>
+          <td className="mono nowrap">{compact(r.effective)}</td>
         </tr>)}</tbody>
       </table></div>
     </section>);
   }
   if (Array.isArray(impact.modelChanges) && impact.modelChanges.length > 0) {
     const rows = impact.modelChanges as { name: string; before: string; after: string }[];
+    const isNewPool = command.type === 'save.pool' && !command.payload.id;
+    const formatCell = (name: string, raw: string) => {
+      if (name === '路由策略' && raw.startsWith('{')) {
+        try { return describeRouting(JSON.parse(raw)); } catch { return raw; }
+      }
+      return raw;
+    };
     blocks.push(<section className="detail-group" key="modelChanges">
-      <div className="detail-head">模型开放范围变化</div>
+      <div className="detail-head">{isNewPool ? '模型开放范围与策略配置' : '模型开放范围与策略变化'}</div>
       <div className="table-scroll"><table>
-        <thead><tr><th>模型</th><th>变更前</th><th>变更后</th></tr></thead>
-        <tbody>{rows.map(r => <tr key={r.name}><td>{r.name}</td><td>{r.before}</td><td><b>{r.after}</b></td></tr>)}</tbody>
+        <thead><tr>
+          <th>项目</th>
+          {!isNewPool && <th>变更前</th>}
+          <th>{isNewPool ? '创建后配置' : '变更后'}</th>
+        </tr></thead>
+        <tbody>{rows.map((r, idx) => <tr key={`${r.name}-${idx}`}>
+          <td>{r.name}</td>
+          {!isNewPool && <td>{formatCell(r.name, r.before)}</td>}
+          <td><b>{formatCell(r.name, r.after)}</b></td>
+        </tr>)}</tbody>
       </table></div>
     </section>);
   }
@@ -675,7 +715,7 @@ export function ImpactView({ command, impact, data, danger }: {
       </section>);
     }
 
-    if (Array.isArray(proposed.mappings) && proposed.mappings.length > 0) {
+    if (!Array.isArray(impact.servicePricing) && Array.isArray(proposed.mappings) && proposed.mappings.length > 0) {
       const mappings = proposed.mappings as { definitionId: string; upstreamModel: string; inputPrice?: number | null; outputPrice?: number | null; cachedInputPrice?: number | null }[];
       blocks.push(<section className="detail-group" key="proposedMappings">
         <div className="detail-head">模型映射与计价（元 / 百万 Token）</div>
@@ -718,10 +758,24 @@ export function ImpactView({ command, impact, data, danger }: {
     }
   }
 
+  const actionSummary = (command.type === 'save.service' || command.type === 'pricing.update') ? (() => {
+    const mappingsCount = Array.isArray(p.mappings) ? p.mappings.length : 0;
+    if (command.type === 'pricing.update') return `调整 ${mappingsCount} 个模型 · 新价格仅影响后续新请求`;
+    const pid = typeof p.providerId === 'string' ? providerName(data, p.providerId) : '';
+    const stateLabel = p.active === false ? '停用' : '启用';
+    return [pid, `${mappingsCount} 个模型`, stateLabel].filter(Boolean).join(' · ');
+  })() : command.type === 'save.pool' ? (() => {
+    const entries = Array.isArray(p.entries) ? p.entries as { open?: boolean }[] : [];
+    const openCount = entries.filter(e => e.open).length;
+    const routing = p.routing && typeof p.routing === 'object' ? describeRouting(p.routing) : '';
+    return [routing, `开放 ${openCount} / ${entries.length} 条来源`].filter(Boolean).join(' · ');
+  })() : '';
+
   return <div className="impact">
     <div className={`impact-summary ${danger ? 'is-danger' : ''}`}>
       <span className="impact-badge">{COMMAND_TITLES[command.type] ?? command.type}</span>
       <span className="impact-meta">
+        {actionSummary}
         {typeof impact.amount === 'number' && <>涉及金额 <b className="mono">{money(impact.amount)}</b></>}
         {typeof impact.amount === 'number' && typeof impact.expiresAt === 'string' && impact.expiresAt.length > 0 && ' · '}
         {typeof impact.expiresAt === 'string' && impact.expiresAt.length > 0 && <>到期 <b className="mono">{date(impact.expiresAt)}</b></>}

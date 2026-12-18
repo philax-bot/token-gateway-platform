@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { MODEL_KINDS, type ModelKind, type PlatformSnapshot } from '@ai-gateway/contracts';
 import { api, gatewayBaseUrl, gatewayFailureMessage, onlineCredential, type OnlineQuote } from '../api';
 import { AreaNav, EmptyState, Field, PageHead, Pill } from '../ui';
+import { Select } from '../select';
 import { areaOf, pageBadges, type Space } from '../nav';
 import { money } from '../format';
 
@@ -148,14 +149,14 @@ export function MultimodalPage({ data, page, space, onNavigate, onRefresh, onToa
         <div className="card-body">
           <form onSubmit={e => void estimate(e)}>
             <Field label="使用用途" required htmlFor="mm-purpose">
-              <select id="mm-purpose" className="select" value={purpose.id} onChange={e => { setPurposeId(e.target.value); resetQuote(); }}>
-                {data.purposes.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-              </select>
+              <Select id="mm-purpose" value={purpose.id}
+                options={data.purposes.map(item => ({ value: item.id, label: item.name }))}
+                onChange={value => { setPurposeId(value); resetQuote(); }} />
             </Field>
             <Field label="模型" required htmlFor="mm-model" help={!models.length ? '当前用途暂无此类开放模型。' : undefined}>
-              <select id="mm-model" className="select" value={selected ? model : ''} onChange={e => { setModel(e.target.value); resetQuote(); }}>
-                {models.map(item => <option key={item.modelId} value={item.modelId}>{item.name}</option>)}
-              </select>
+              <Select id="mm-model" value={selected ? model : ''} emptyText="当前用途暂无此类开放模型"
+                options={models.map(item => ({ value: item.modelId, label: item.name }))}
+                onChange={value => { setModel(value); resetQuote(); }} />
             </Field>
             {kind === 'asr' ? <Field label="音频文件" required htmlFor="mm-file" help="最大 19 MiB">
               <input id="mm-file" className="input" type="file" accept="audio/*" onChange={e => { setFile(e.target.files?.[0] ?? null); resetQuote(); }} />

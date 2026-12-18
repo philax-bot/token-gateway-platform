@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { modelEndpoint } from '@ai-gateway/contracts';
 import type { PriceSnapshot, VerificationCost, VerificationMappingSnapshot, VerificationMappingResult,ModelProtocol } from '@ai-gateway/contracts';
 import { extractUpstreamUsage,extractProtocolUsage,readUpstreamRequestId, shouldRetryConnect } from '@ai-gateway/contracts';
 import { costForUsage } from '../store/admission';
@@ -51,14 +52,37 @@ export function verificationMappingSnapshots(mappings: VerificationMappingInput[
   }));
 }
 
+export function catalogUrl(baseUrl:string,adapter='openai'){
+  const url=new URL(modelEndpoint(baseUrl,'chat'));
+  url.pathname=adapter==='cohere'?'/v1/models':url.pathname.replace(/chat\/completions$/,'models');
+  return url.toString();
+}
+
+export async function readModelCatalog(url:string,credential:string|null){
+  const response=await fetchVerifiedUpstream(url,{method:'GET',redirect:'error',signal:AbortSignal.timeout(verificationTimeoutMs()),headers:credential?{authorization:`Bearer ${credential}`}:{}});
+  const reader=response.body?.getReader();
+  const decoder=new TextDecoder();
+  let text='',size=0;
+  if(reader)try{
+    for(;;){
+      const chunk=await reader.read();
+      if(chunk.done)break;
+      size+=chunk.value.length;
+      if(size>1048576){await reader.cancel();throw Error('model catalog too large');}
+      text+=decoder.decode(chunk.value,{stream:true});
+    }
+  }finally{reader.releaseLock();}
+  let value;
+  try{value=JSON.parse(text+decoder.decode());}catch{value=null;}
+  const rows:unknown=Array.isArray(value)?value:value?.data??value?.models;
+  return {response,rows};
+}
+
 /** Non-generative connectivity check. Never spends generation quota during connection setup. */
 export async function probeModelCatalog(baseUrl:string,mapping:VerificationMappingInput,credential:string|null,adapter='openai'):Promise<VerificationMappingResult>{
   const base={definitionId:mapping.definitionId,upstreamModel:mapping.upstreamModel,usage:{inputTokens:null,outputTokens:null,cachedInputTokens:null,complete:false},cost:{state:'usage_unknown' as const,amount:null,price:null},upstreamRequestId:null};
   try{
-    const {modelEndpoint}=await import('@ai-gateway/contracts'),url=new URL(modelEndpoint(baseUrl,'chat'));url.pathname=adapter==='cohere'?'/v1/models':url.pathname.replace(/chat\/completions$/,'models');
-    const response=await fetchVerifiedUpstream(url.toString(),{method:'GET',redirect:'error',signal:AbortSignal.timeout(verificationTimeoutMs()),headers:credential?{authorization:`Bearer ${credential}`}:{}});
-    let text='',size=0;const reader=response.body?.getReader();if(reader)try{for(;;){const c=await reader.read();if(c.done)break;size+=c.value.length;if(size>1048576){await reader.cancel();throw Error('model catalog too large');}text+=new TextDecoder().decode(c.value);}}finally{reader.releaseLock();}
-    const value=JSON.parse(text),rows=Array.isArray(value)?value:value.data??value.models;
+    const {response,rows}=await readModelCatalog(catalogUrl(baseUrl,adapter),credential);
     const found=response.ok&&Array.isArray(rows)&&rows.some((r:{id?:string;name?:string})=>r.id===mapping.upstreamModel||r.name===mapping.upstreamModel);
     return {...base,outcome:found?'passed':'failed',httpStatus:response.status,errorCode:found?null:response.ok?'model_not_found':verificationFailure(response.status,null).errorCode,message:found?'模型目录连通性通过；未执行生成，效果和计量需实际调用验证':'模型目录未确认该模型；请核对模型标识与供应商目录接口',completedAt:new Date().toISOString()};
   }catch(error){return {...base,outcome:'failed',httpStatus:null,...verificationFailure(null,error),completedAt:new Date().toISOString()};}

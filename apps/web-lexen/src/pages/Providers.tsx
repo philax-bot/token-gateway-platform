@@ -1,36 +1,55 @@
 import { useMemo, useState } from 'react';
 import {
-  BUILTIN_PROVIDERS, hasPermission, MODEL_KINDS, modelProviders,
-  type Member, type ModelKind, type ModelProvider, type PlatformSnapshot,
+  hasPermission, MODEL_KINDS, modelProviders, OFFICIAL_MODEL_PRESETS, OFFICIAL_MODEL_REFERENCE_PRICES,
+  officialModelPresetId, type Member, type ModelKind, type ModelProvider, type OfficialModelPreset,
+  type PlatformSnapshot, type PublicUpstreamCredential,
 } from '@ai-gateway/contracts';
 import { EditorDialog, type FormValues } from '../editor';
 import { useCommands } from '../commands';
 import { AreaNav, EmptyState, Modal, PageHead, Pill, StatStrip } from '../ui';
+import { Select } from '../select';
 import { areaOf, pageBadges, type Space } from '../nav';
-import { integer, todayStamp } from '../format';
+import { dateTime, integer, todayStamp } from '../format';
+import { ProviderPickerModal } from '../provider-picker';
+import { ProviderMark } from '../provider-mark';
+import {
+  COMPATIBLE_PROVIDER_ID, isBuiltinProvider, presetForDefinition,
+  providerHost, referencePriceInYuan,
+} from '../provider-onboarding';
 
-const isBuiltin = (id: string) => BUILTIN_PROVIDERS.some(item => item.id === id);
-
-export function ProvidersPage({ data, page, space, onNavigate, onRefresh, onToast }: {
+export function ProvidersPage({ data, page, space, onNavigate, onRefresh, onToast, onConnectService }: {
   data: PlatformSnapshot; page: string; space: Space;
   onNavigate: (page: string) => void; onRefresh: () => Promise<boolean>; onToast: (message: string) => void;
+  onConnectService: (providerId?: string, definitionId?: string) => void;
 }) {
   const area = areaOf(page, space);
   const badges = pageBadges(data);
   const actor = data.actor as Member;
   const canRead = hasPermission(actor, 'models.read');
   const canWrite = hasPermission(actor, 'models.write');
+  const canReadCred = hasPermission(actor, 'credentials.read');
+  const canWriteCred = hasPermission(actor, 'credentials.write');
   const { run, dialog, previewing } = useCommands({ data, refresh: onRefresh, notify: onToast });
 
   const [query, setQuery] = useState('');
   const [connection, setConnection] = useState('');
   const [kind, setKind] = useState('');
-  const [detailProvider, setDetailProvider] = useState<ModelProvider | null>(null);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [detailProviderId, setDetailProviderId] = useState<string | null>(null);
+  const [allCredentialsOpen, setAllCredentialsOpen] = useState(false);
   const [editing, setEditing] = useState<{ existing?: ModelProvider; draft: FormValues } | null>(null);
   const [deleting, setDeleting] = useState<{ provider: ModelProvider; draft: FormValues } | null>(null);
+  const [presetRegister, setPresetRegister] = useState<{ provider: ModelProvider; preset: OfficialModelPreset; draft: FormValues } | null>(null);
+  const [credentialEdit, setCredentialEdit] = useState<{ existing?: PublicUpstreamCredential; providerId?: string; draft: FormValues } | null>(null);
 
   const providers = useMemo(() => modelProviders(data.providers), [data.providers]);
-  const servicesOf = (id: string) => data.services.filter(s => (s.providerId ?? 'openai-compatible') === id);
+  const detailProvider = useMemo(
+    () => (detailProviderId ? providers.find(item => item.id === detailProviderId) ?? null : null),
+    [detailProviderId, providers],
+  );
+  const servicesOf = (id: string) => data.services.filter(s => (s.providerId ?? COMPATIBLE_PROVIDER_ID) === id);
+  const credentialsOf = (id: string) => (data.upstreamCredentials ?? []).filter(c => !c.serviceId && c.providerId === id);
+  const allReusableCredentials = useMemo(() => (data.upstreamCredentials ?? []).filter(c => !c.serviceId), [data.upstreamCredentials]);
   const connectedCount = providers.filter(p => servicesOf(p.id).length > 0).length;
   const pendingVerify = data.services.filter(s => s.active && s.verification !== 'passed').length;
 
@@ -46,6 +65,10 @@ export function ProvidersPage({ data, page, space, onNavigate, onRefresh, onToas
     return true;
   }).sort((a, b) => Number(b.active) - Number(a.active) || Number(servicesOf(b.id).length > 0) - Number(servicesOf(a.id).length > 0)), [providers, query, connection, kind, data.services]);
 
+  const builtinFiltered = filtered.filter(provider => isBuiltinProvider(provider.id));
+  const customFiltered = filtered.filter(provider => !isBuiltinProvider(provider.id));
+  const customTotal = providers.filter(provider => !isBuiltinProvider(provider.id)).length;
+
   function openEditor(existing?: ModelProvider) {
     setEditing({
       existing,
@@ -54,6 +77,42 @@ export function ProvidersPage({ data, page, space, onNavigate, onRefresh, onToas
         adapter: existing.adapter ?? 'openai', kinds: existing.kinds, active: String(existing.active),
       } : {
         name: '', description: '', baseUrl: '', adapter: 'openai', kinds: ['chat'], active: 'true',
+      },
+    });
+  }
+
+  function openPresetRegister(provider: ModelProvider, preset: OfficialModelPreset) {
+    const occupied = data.definitions.some(def => def.modelId === preset.upstreamModel);
+    const qualified = `${preset.providerId}/${preset.upstreamModel}`;
+    const suggestedModelId = !occupied
+      ? preset.upstreamModel
+      : qualified.length <= 120 && !data.definitions.some(def => def.modelId === qualified)
+        ? qualified
+        : '';
+    setPresetRegister({
+      provider,
+      preset,
+      draft: {
+        name: preset.name,
+        modelId: suggestedModelId,
+        kind: preset.kind,
+        vendor: provider.name,
+        contextTokens: String(preset.contextTokens ?? 32768),
+        description: '',
+        active: 'true',
+      },
+    });
+  }
+
+  function openCredentialEditor(existing?: PublicUpstreamCredential, providerId?: string) {
+    setCredentialEdit({
+      existing,
+      providerId: existing?.providerId ?? providerId ?? detailProviderId ?? COMPATIBLE_PROVIDER_ID,
+      draft: {
+        name: existing?.name ?? '',
+        providerId: existing?.providerId ?? providerId ?? detailProviderId ?? COMPATIBLE_PROVIDER_ID,
+        secret: '',
+        active: String(existing?.active ?? true),
       },
     });
   }
@@ -69,7 +128,7 @@ export function ProvidersPage({ data, page, space, onNavigate, onRefresh, onToas
       adapter: values.adapter,
       kinds: Array.isArray(values.kinds) ? values.kinds : ['chat'],
       active: values.active === 'true',
-    }, { success: existing ? '供应商配置已更新。' : '供应商已创建。' });
+    }, { success: existing ? '供应商配置已更新。' : '供应商已创建，现在可以直接接入模型服务。' });
     if (outcome.executed) setEditing(null);
   }
 
@@ -80,10 +139,49 @@ export function ProvidersPage({ data, page, space, onNavigate, onRefresh, onToas
       throw new Error(`请输入完整名称「${deleting.provider.name}」确认。`);
     }
     const outcome = await run('delete.provider', { id: deleting.provider.id }, {
-      success: isBuiltin(deleting.provider.id) ? '已恢复默认供应商配置。' : '供应商已删除。',
+      success: isBuiltinProvider(deleting.provider.id) ? '已恢复默认供应商配置。' : '供应商已删除。',
       danger: true,
     });
-    if (outcome.executed) { setDeleting(null); setDetailProvider(null); }
+    if (outcome.executed) { setDeleting(null); setDetailProviderId(null); }
+  }
+
+  async function savePresetDefinition(values: FormValues) {
+    if (!presetRegister) return;
+    setPresetRegister({ ...presetRegister, draft: values });
+    const { preset } = presetRegister;
+    const rawQuote = OFFICIAL_MODEL_REFERENCE_PRICES.find(
+      quote => quote.providerId === preset.providerId && quote.upstreamModel === preset.upstreamModel,
+    );
+    const convertedQuote = rawQuote ? referencePriceInYuan(rawQuote, data.settings.yuanPerDollar) : undefined;
+    const outcome = await run('save.definition', {
+      name: String(values.name).trim(),
+      modelId: String(values.modelId).trim(),
+      kind: preset.kind,
+      vendor: String(values.vendor ?? '').trim(),
+      officialPresetId: officialModelPresetId(preset),
+      referencePrices: convertedQuote ? [convertedQuote] : undefined,
+      contextTokens: Number(values.contextTokens),
+      description: String(values.description ?? '').trim(),
+      active: values.active === 'true',
+    }, { success: `已按预设登记「${String(values.name).trim()}」，现在可以直接点击「接入此模型」。` });
+    if (outcome.executed) setPresetRegister(null);
+  }
+
+  async function saveCredential(values: FormValues) {
+    if (!credentialEdit) return;
+    const existing = credentialEdit.existing;
+    setCredentialEdit({ ...credentialEdit, draft: values });
+    if (!existing && !String(values.secret ?? '').trim()) {
+      throw new Error('请填写供应商凭据值。');
+    }
+    const outcome = await run('credential.save', {
+      id: existing?.id,
+      name: String(values.name).trim(),
+      providerId: values.providerId,
+      ...(String(values.secret ?? '').trim() ? { secret: String(values.secret) } : {}),
+      active: values.active === 'true',
+    }, { success: existing ? '上游凭据已更新；若已轮换版本，关联服务需重新验证。' : '托管上游凭据已保存，可在接入服务时复用。' });
+    if (outcome.executed) setCredentialEdit(null);
   }
 
   if (!canRead) return <div className="card"><EmptyState icon="lock" title="没有供应商管理权限"
@@ -91,16 +189,65 @@ export function ProvidersPage({ data, page, space, onNavigate, onRefresh, onToas
     供应商配置仅供运营管理。
   </EmptyState></div>;
 
+  const renderProviderCard = (provider: ModelProvider) => {
+    const svcs = servicesOf(provider.id);
+    const verified = svcs.filter(s => s.active && s.verification === 'passed').length;
+    const connectDisabled = !canWrite || !provider.active;
+    const connectHint = !provider.active ? '供应商已停用，启用后才能接入服务' : !canWrite ? '需要模型配置权限' : undefined;
+    return <article key={provider.id} className={`card plan-card ${provider.active ? '' : 'is-blocked'}`}>
+      <div className="card-head">
+        <div className="provider-card-id">
+          <ProviderMark id={provider.id} name={provider.name} />
+          <h2>{provider.name}</h2>
+        </div>
+        <div className="card-actions">
+          <Pill tone={!provider.active ? 'neutral' : verified > 0 ? 'ok' : svcs.length > 0 ? 'warn' : 'info'}>
+            {!provider.active ? '已停用' : svcs.length ? `${svcs.length} 服务 · ${verified} 验证` : '未接入'}
+          </Pill>
+        </div>
+      </div>
+      <div className="card-body">
+        <p className="cell-sub mono" style={{ marginBottom: 10 }}>{providerHost(provider.baseUrl) || '接入服务时填写地址'}</p>
+        <div className="row" style={{ gap: 6, marginBottom: 12 }}>
+          <span className="tag">{isBuiltinProvider(provider.id) ? '内置模板' : '自定义'}</span>
+          {provider.kinds.slice(0, 4).map(k => <span key={k} className="tag">{MODEL_KINDS[k] ?? k}</span>)}
+          {provider.kinds.length > 4 && <span className="tag">+{provider.kinds.length - 4}</span>}
+        </div>
+        <div className="row-actions" style={{ justifyContent: 'space-between' }}>
+          <div className="row-actions">
+            <button type="button" className="link-btn" onClick={() => setDetailProviderId(provider.id)}>查看详情</button>
+            {canWrite && <button type="button" className="link-btn" onClick={() => openEditor(provider)}>编辑</button>}
+          </div>
+          <button type="button" className="btn btn-sm" disabled={connectDisabled} title={connectHint}
+            onClick={() => onConnectService(provider.id)}>接入服务</button>
+        </div>
+      </div>
+    </article>;
+  };
+
+  const detailServices = detailProvider ? servicesOf(detailProvider.id) : [];
+  const detailCredentials = detailProvider ? credentialsOf(detailProvider.id) : [];
+  const detailPresets = detailProvider ? OFFICIAL_MODEL_PRESETS.filter(item => item.providerId === detailProvider.id) : [];
+  const detailBlockers = detailProvider && !isBuiltinProvider(detailProvider.id)
+    ? [
+      detailServices.length ? `${detailServices.length} 个模型服务` : '',
+      detailCredentials.length ? `${detailCredentials.length} 个托管凭据` : '',
+    ].filter(Boolean).join('、')
+    : '';
+  const subModalOpen = Boolean(editing || deleting || presetRegister || credentialEdit || previewing || pickerOpen || allCredentialsOpen);
+
   const content = <div className="stack">
-    <PageHead icon="server" title="供应商" sub="从内置模板或自定义供应商接入服务，并在「模型服务」页完成连接验证与定价。"
+    <PageHead icon="server" title="供应商" sub="从内置模板或自定义供应商直接接入模型服务，维护官方模型预设与可复用的托管上游凭据。"
       meta={<div className="page-meta"><span className="meta-dot" aria-hidden="true" />运营空间<span className="meta-right">{todayStamp()}</span></div>}
       actions={<>
         {canWrite && <button type="button" className="btn" onClick={() => openEditor()}>创建自定义供应商</button>}
-        <button type="button" className="btn btn-primary" onClick={() => onNavigate('models')}>前往模型服务</button>
+        {canWrite
+          ? <button type="button" className="btn btn-primary" onClick={() => setPickerOpen(true)}>接入模型服务</button>
+          : <button type="button" className="btn btn-primary" onClick={() => onNavigate('models')}>查看模型服务</button>}
       </>} />
 
     <StatStrip cells={[
-      { label: '供应商总数', value: integer(providers.length), note: `内置 ${providers.filter(p => isBuiltin(p.id)).length} · 自定义 ${providers.filter(p => !isBuiltin(p.id)).length}` },
+      { label: '供应商总数', value: integer(providers.length), note: `内置 ${providers.length - customTotal} · 自定义 ${customTotal}` },
       { label: '已配置连接', value: integer(connectedCount), note: '至少有一个服务连接' },
       { label: '服务连接', value: integer(data.services.length), note: `${data.services.filter(s => s.active && s.verification === 'passed').length} 个已验证` },
       { label: '待验证服务', value: integer(pendingVerify), note: '未通过或尚未验证', tone: pendingVerify ? 'alert' : undefined },
@@ -110,49 +257,38 @@ export function ProvidersPage({ data, page, space, onNavigate, onRefresh, onToas
       <div className="card-head">
         <h2>供应商目录</h2>
         <span className="card-sub" role="status">显示 {filtered.length} / {providers.length} 个供应商</span>
-        {filterCount > 0 && <div className="card-actions"><button type="button" className="btn btn-sm" onClick={() => { setQuery(''); setConnection(''); setKind(''); }}>清除筛选</button></div>}
+        <div className="card-actions">
+          {canReadCred && <button type="button" className="btn btn-sm" onClick={() => setAllCredentialsOpen(true)}>托管凭据（{allReusableCredentials.length}）</button>}
+          {filterCount > 0 && <button type="button" className="btn btn-sm" onClick={() => { setQuery(''); setConnection(''); setKind(''); }}>清除筛选</button>}
+        </div>
       </div>
       <div className="filter-bar">
         <label className="field grow"><span className="label">搜索</span>
           <input className="input" value={query} placeholder="名称、说明或服务地址" onChange={e => setQuery(e.target.value)} /></label>
         <label className="field"><span className="label">接入状态</span>
-          <select className="select" value={connection} onChange={e => setConnection(e.target.value)}>
-            <option value="">全部供应商</option><option value="connected">已接入服务</option><option value="idle">尚未接入</option><option value="disabled">已停用</option>
-          </select></label>
+          <Select value={connection} onChange={setConnection} options={[
+            { value: '', label: '全部供应商' },
+            { value: 'connected', label: '已接入服务' },
+            { value: 'idle', label: '尚未接入' },
+            { value: 'disabled', label: '已停用' },
+          ]} /></label>
         <label className="field"><span className="label">支持类型</span>
-          <select className="select" value={kind} onChange={e => setKind(e.target.value)}>
-            <option value="">全部类型</option>
-            {Object.entries(MODEL_KINDS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-          </select></label>
+          <Select value={kind} onChange={setKind} options={[
+            { value: '', label: '全部类型' },
+            ...Object.entries(MODEL_KINDS).map(([v, l]) => ({ value: v, label: l })),
+          ]} /></label>
       </div>
-      <div className="card-body">
-        {filtered.length ? <div className="plan-grid">
-          {filtered.map(provider => {
-            const svcs = servicesOf(provider.id);
-            const verified = svcs.filter(s => s.active && s.verification === 'passed').length;
-            return <article key={provider.id} className={`card plan-card ${provider.active ? '' : 'is-blocked'}`}>
-              <div className="card-head">
-                <h2>{provider.name}</h2>
-                <div className="card-actions">
-                  <Pill tone={!provider.active ? 'neutral' : verified > 0 ? 'ok' : svcs.length > 0 ? 'warn' : 'info'}>
-                    {!provider.active ? '已停用' : svcs.length ? `${svcs.length} 服务 · ${verified} 验证` : '未接入'}
-                  </Pill>
-                </div>
-              </div>
-              <div className="card-body">
-                <p className="cell-sub" style={{ marginBottom: 10 }}>{provider.baseUrl || '接入服务时填写地址'}</p>
-                <div className="row" style={{ gap: 6, marginBottom: 12 }}>
-                  <span className="tag">{isBuiltin(provider.id) ? '内置模板' : '自定义'}</span>
-                  {provider.kinds.slice(0, 4).map(k => <span key={k} className="tag">{MODEL_KINDS[k] ?? k}</span>)}
-                </div>
-                <div className="row-actions">
-                  <button type="button" className="link-btn" onClick={() => setDetailProvider(provider)}>查看详情</button>
-                  {canWrite && <button type="button" className="link-btn" onClick={() => openEditor(provider)}>编辑</button>}
-                </div>
-              </div>
-            </article>;
-          })}
-        </div> : <EmptyState icon="server" title="没有符合条件的供应商"
+      <div className="card-body stack">
+        {filtered.length ? <>
+          {builtinFiltered.length > 0 && <div className="stack">
+            <div className="editor-section">内置模板（{builtinFiltered.length}）</div>
+            <div className="plan-grid">{builtinFiltered.map(renderProviderCard)}</div>
+          </div>}
+          {customFiltered.length > 0 && <div className="stack">
+            <div className="editor-section">自定义供应商（{customFiltered.length}）</div>
+            <div className="plan-grid">{customFiltered.map(renderProviderCard)}</div>
+          </div>}
+        </> : <EmptyState icon="server" title="没有符合条件的供应商"
           actions={<button type="button" className="btn" onClick={() => { setQuery(''); setConnection(''); setKind(''); }}>清除筛选</button>}>
           调整搜索或筛选条件后再看。
         </EmptyState>}
@@ -164,44 +300,161 @@ export function ProvidersPage({ data, page, space, onNavigate, onRefresh, onToas
     ? <div className="page-with-nav"><AreaNav area={area} page={page} badges={badges} onNavigate={onNavigate} /><div>{content}</div></div>
     : content}
 
-    {detailProvider && <Modal title={`供应商 · ${detailProvider.name}`} subtitle={detailProvider.baseUrl || '未预设默认地址'} icon="globe" wide onClose={() => setDetailProvider(null)}
-      footer={<div className="foot-actions">
-        {canWrite && <button type="button" className="btn btn-danger" onClick={() => setDeleting({ provider: detailProvider, draft: { confirm: '' } })}>
-          {isBuiltin(detailProvider.id) ? '恢复默认模板' : '删除供应商'}
-        </button>}
-        {canWrite && <button type="button" className="btn" onClick={() => { const p = detailProvider; setDetailProvider(null); openEditor(p); }}>编辑</button>}
-        <button type="button" className="btn btn-primary" onClick={() => { setDetailProvider(null); onNavigate('models'); }}>前往模型服务</button>
-      </div>}>
+    {pickerOpen && <ProviderPickerModal
+      data={data}
+      onClose={() => setPickerOpen(false)}
+      onPick={providerId => { setPickerOpen(false); onConnectService(providerId); }}
+    />}
+
+    {detailProvider && !subModalOpen && <Modal
+      title={`供应商 · ${detailProvider.name}`}
+      subtitle={detailProvider.baseUrl || '接入服务时填写地址'}
+      mark={<ProviderMark id={detailProvider.id} name={detailProvider.name} />}
+      wide
+      onClose={() => setDetailProviderId(null)}
+      footer={<>
+        <span className="foot-note">{detailBlockers ? `需先迁移或停用 ${detailBlockers} 后才能删除。` : '点击「接入此供应商服务」会自动带入默认地址，可从全平台选择模型。'}</span>
+        <div className="foot-actions">
+          {canWrite && <button type="button" className="btn btn-danger" disabled={!!detailBlockers} title={detailBlockers ? `当前仍有关联：${detailBlockers}` : undefined}
+            onClick={() => setDeleting({ provider: detailProvider, draft: { confirm: '' } })}>
+            {isBuiltinProvider(detailProvider.id) ? '恢复默认模板' : '删除供应商'}
+          </button>}
+          {canWrite && <button type="button" className="btn" onClick={() => openEditor(detailProvider)}>编辑配置</button>}
+          {canWrite && <button type="button" className="btn btn-primary" disabled={!detailProvider.active}
+            title={!detailProvider.active ? '供应商已停用，启用后才能接入服务' : undefined}
+            onClick={() => { const id = detailProvider.id; setDetailProviderId(null); onConnectService(id); }}>
+            接入此供应商服务
+          </button>}
+        </div>
+      </>}>
       <div className="detail-groups">
         <section className="detail-group">
           <div className="detail-head">基础配置</div>
           <dl className="detail-list">
             <div><dt>标识</dt><dd className="mono">{detailProvider.id}</dd></div>
-            <div><dt>默认地址</dt><dd className="mono">{detailProvider.baseUrl || '未预设'}</dd></div>
+            <div><dt>状态</dt><dd><Pill tone={detailProvider.active ? 'ok' : 'neutral'}>{detailProvider.active ? '启用' : '停用'}</Pill></dd></div>
+            <div><dt>默认地址</dt><dd className="mono">{detailProvider.baseUrl || '未预设（接入时填写）'}</dd></div>
             <div><dt>接口适配器</dt><dd>{detailProvider.adapter}</dd></div>
             <div><dt>支持模型类型</dt><dd>{detailProvider.kinds.map(k => MODEL_KINDS[k] ?? k).join('、')}</dd></div>
             <div><dt>说明</dt><dd>{detailProvider.description || '—'}</dd></div>
           </dl>
         </section>
-        <section className="detail-group">
-          <div className="detail-head">已接入模型服务（{servicesOf(detailProvider.id).length}）</div>
+
+        {detailPresets.length > 0 && <section className="detail-group">
+          <div className="detail-head">官方模型预设（{detailPresets.length}）</div>
           <div className="table-scroll"><table>
-            <thead><tr><th scope="col">服务名称</th><th scope="col">地址</th><th scope="col">验证状态</th></tr></thead>
-            <tbody>{servicesOf(detailProvider.id).map(s => <tr key={s.id}>
-              <td>{s.name}</td><td className="mono">{s.baseUrl}</td>
-              <td><Pill tone={s.verification === 'passed' ? 'ok' : s.verification === 'failed' ? 'bad' : 'warn'}>{s.verification === 'passed' ? '已通过' : s.verification === 'failed' ? '未通过' : '未验证'}</Pill></td>
+            <thead><tr><th scope="col">模型 / 官方上游标识</th><th scope="col">参考上下文</th><th scope="col">登记状态</th><th scope="col" className="col-actions">操作</th></tr></thead>
+            <tbody>{detailPresets.map(preset => {
+              const existing = presetForDefinition(preset, data);
+              const attachBlocked = !existing || !canWrite || !existing.active || !detailProvider.active
+                || !detailProvider.kinds.includes(preset.kind);
+              const attachHint = !existing ? undefined : !existing.active ? '模型已停用' : !detailProvider.active ? '供应商已停用'
+                : !detailProvider.kinds.includes(preset.kind) ? '不支持此模型类型' : !canWrite ? '只读' : undefined;
+              return <tr key={officialModelPresetId(preset)}>
+                <td>
+                  <div className="cell-main">{preset.name}</div>
+                  <div className="cell-sub mono">{preset.upstreamModel} · {MODEL_KINDS[preset.kind]}</div>
+                </td>
+                <td>
+                  <div className="mono">{preset.contextTokens === undefined ? '—' : `${integer(preset.contextTokens)} Token`}</div>
+                  <div className="cell-sub"><a href={preset.docsUrl} target="_blank" rel="noreferrer">官方资料</a></div>
+                </td>
+                <td>{existing
+                  ? <><Pill tone={existing.active ? 'ok' : 'neutral'}>{existing.active ? '已登记' : '已停用'}</Pill><div className="cell-sub mono">{existing.modelId}</div></>
+                  : <Pill tone="info">未登记</Pill>}</td>
+                <td className="col-actions"><div className="row-actions">
+                  {!existing && canWrite && <button type="button" className="link-btn" onClick={() => openPresetRegister(detailProvider, preset)}>按预设登记</button>}
+                  {existing && <button type="button" className="link-btn" disabled={attachBlocked} title={attachHint}
+                    onClick={() => { const id = detailProvider.id; setDetailProviderId(null); onConnectService(id, existing.id); }}>接入此模型</button>}
+                </div></td>
+              </tr>;
+            })}</tbody>
+          </table></div>
+        </section>}
+
+        <section className="detail-group">
+          <div className="detail-head">已接入模型服务（{detailServices.length}）</div>
+          <div className="table-scroll"><table>
+            <thead><tr><th scope="col">服务名称 / 映射模型</th><th scope="col">地址</th><th scope="col">验证状态</th></tr></thead>
+            <tbody>{detailServices.map(s => <tr key={s.id}>
+              <td>
+                <div className="cell-main">{s.name}</div>
+                <div className="cell-sub">{s.mappings.map(m => data.definitions.find(d => d.id === m.definitionId)?.name ?? m.definitionId).join('、') || '未映射模型'}</div>
+              </td>
+              <td className="mono">{s.baseUrl}</td>
+              <td><Pill tone={!s.active ? 'neutral' : s.verification === 'passed' ? 'ok' : s.verification === 'failed' ? 'bad' : 'warn'}>
+                {!s.active ? '已停用' : s.verification === 'passed' ? '已通过' : s.verification === 'failed' ? '未通过' : '未验证'}
+              </Pill></td>
             </tr>)}
-            {!servicesOf(detailProvider.id).length && <tr><td className="empty" colSpan={3}>该供应商还没有接入服务。</td></tr>}
+            {!detailServices.length && <tr><td className="empty" colSpan={3}>该供应商还没有接入服务。</td></tr>}
             </tbody>
           </table></div>
         </section>
+
+        {canReadCred && <section className="detail-group">
+          <div className="detail-head">
+            <span>托管上游凭据（{detailCredentials.length}）</span>
+            {canWriteCred && <button type="button" className="link-btn" style={{ marginLeft: 'auto' }}
+              onClick={() => openCredentialEditor(undefined, detailProvider.id)}>+ 新建托管凭据</button>}
+          </div>
+          <div className="table-scroll"><table>
+            <thead><tr><th scope="col">凭据名称</th><th scope="col">版本 / 掩码</th><th scope="col">状态</th><th scope="col">更新时间</th><th scope="col" className="col-actions">操作</th></tr></thead>
+            <tbody>{detailCredentials.map(item => {
+              const masked = item.versions.find(v => v.version === item.currentVersion)?.masked ?? '—';
+              return <tr key={item.id}>
+                <td><div className="cell-main">{item.name}</div></td>
+                <td className="mono">v{item.currentVersion} · {masked}</td>
+                <td><Pill tone={item.active ? 'ok' : 'neutral'}>{item.active ? '启用' : '停用'}</Pill></td>
+                <td className="mono">{dateTime(item.updatedAt)}</td>
+                <td className="col-actions"><div className="row-actions">
+                  {canWriteCred && <button type="button" className="link-btn" onClick={() => openCredentialEditor(item, detailProvider.id)}>轮换 / 状态</button>}
+                </div></td>
+              </tr>;
+            })}
+            {!detailCredentials.length && <tr><td className="empty" colSpan={5}>当前供应商暂无可复用的托管凭据；服务内自定义密钥不在此列出。</td></tr>}
+            </tbody>
+          </table></div>
+        </section>}
       </div>
+    </Modal>}
+
+    {allCredentialsOpen && !credentialEdit && !previewing && <Modal
+      title="全部托管上游凭据"
+      subtitle="托管凭据可在同供应商的多个模型服务间复用；轮换版本会要求关联服务重新验证。"
+      icon="key"
+      wide
+      onClose={() => setAllCredentialsOpen(false)}
+      footer={<div className="foot-actions">
+        {canWriteCred && <button type="button" className="btn btn-primary" onClick={() => openCredentialEditor()}>新建托管凭据</button>}
+        <button type="button" className="btn" onClick={() => setAllCredentialsOpen(false)}>关闭</button>
+      </div>}>
+      <section className="detail-group">
+        <div className="table-scroll"><table>
+          <thead><tr><th scope="col">凭据 / 所属供应商</th><th scope="col">当前版本 / 掩码</th><th scope="col">状态</th><th scope="col">关联服务</th><th scope="col" className="col-actions">操作</th></tr></thead>
+          <tbody>{allReusableCredentials.map(item => {
+            const pName = providers.find(p => p.id === item.providerId)?.name ?? item.providerId;
+            const masked = item.versions.find(v => v.version === item.currentVersion)?.masked ?? '—';
+            const linked = data.services.filter(s => s.credentialId === item.id).map(s => s.name).join('、') || '尚未关联';
+            return <tr key={item.id}>
+              <td><div className="cell-main">{item.name}</div><div className="cell-sub">{pName}</div></td>
+              <td className="mono">v{item.currentVersion} · {masked}</td>
+              <td><Pill tone={item.active ? 'ok' : 'neutral'}>{item.active ? '启用' : '停用'}</Pill></td>
+              <td>{linked}</td>
+              <td className="col-actions"><div className="row-actions">
+                {canWriteCred && <button type="button" className="link-btn" onClick={() => openCredentialEditor(item, item.providerId)}>轮换 / 状态</button>}
+              </div></td>
+            </tr>;
+          })}
+          {!allReusableCredentials.length && <tr><td className="empty" colSpan={5}>还没有托管凭据。</td></tr>}
+          </tbody>
+        </table></div>
+      </section>
     </Modal>}
 
     {editing && !previewing && <EditorDialog title={editing.existing ? `编辑供应商 · ${editing.existing.name}` : '创建供应商'} wide
       fields={[
         { key: 'name', label: '供应商名称', required: true },
-        { key: 'baseUrl', label: '默认服务地址', placeholder: 'https://api.example.com/v1' },
+        { key: 'baseUrl', label: '默认服务地址', placeholder: 'https://api.example.com/v1', help: '接入服务时自动预填，已有服务地址不受模板变化影响。' },
         { key: 'adapter', label: '接口适配器', type: 'select', required: true, options: [
           { value: 'openai', label: 'OpenAI 兼容' }, { value: 'cohere', label: 'Cohere' },
           { value: 'xai', label: 'xAI' }, { value: 'volcengine', label: '火山引擎' },
@@ -212,9 +465,54 @@ export function ProvidersPage({ data, page, space, onNavigate, onRefresh, onToas
       ]}
       initial={editing.draft} submitLabel="预览并保存" onSubmit={saveProvider} onClose={() => setEditing(null)} />}
 
-    {deleting && !previewing && <EditorDialog title={isBuiltin(deleting.provider.id) ? `恢复默认供应商 · ${deleting.provider.name}` : `删除供应商 · ${deleting.provider.name}`}
+    {presetRegister && !previewing && <EditorDialog
+      title={`按预设登记模型 · ${presetRegister.preset.name}`}
+      subtitle={`供应商：${presetRegister.provider.name} · 官方上游标识 ${presetRegister.preset.upstreamModel}`}
+      icon="chip"
+      wide
+      fields={[
+        { key: 'name', label: '显示名称', required: true },
+        { key: 'modelId', label: '对外模型标识', required: true, help: '调用方请求时使用的模型名，不能与已有模型重复。' },
+        { key: 'vendor', label: '厂商（面向用户展示）' },
+        { key: 'contextTokens', label: '上下文 Token 上限', type: 'number', required: true, min: 1 },
+        { key: 'description', label: '能力说明', type: 'textarea', placeholder: '可选，介绍模型定位与适用场景' },
+        { key: 'active', label: '状态', type: 'choice', required: true, options: [{ value: 'true', label: '启用' }, { value: 'false', label: '停用' }] },
+      ]}
+      initial={presetRegister.draft}
+      submitLabel="登记模型"
+      note={`登记到全平台模型目录，保留该渠道的官方参考价（如有）。`}
+      onSubmit={savePresetDefinition}
+      onClose={() => setPresetRegister(null)} />}
+
+    {credentialEdit && !previewing && <EditorDialog
+      title={credentialEdit.existing ? `轮换或调整凭据 · ${credentialEdit.existing.name}` : '新建托管上游凭据'}
+      subtitle="凭据加密保存，页面与审计均不回显明文。"
+      icon="key"
+      fields={[
+        { key: 'name', label: '凭据名称', required: true, placeholder: '例如：DeepSeek 生产账号' },
+        {
+          key: 'providerId', label: '所属供应商', type: 'select', required: true,
+          disabled: !!credentialEdit.existing,
+          options: providers.filter(p => !credentialEdit.existing || p.id === credentialEdit.existing.providerId).map(p => ({ value: p.id, label: p.name })),
+        },
+        {
+          key: 'secret',
+          label: credentialEdit.existing ? '新凭据值（留空保留当前版本）' : '供应商凭据值',
+          type: 'password',
+          required: !credentialEdit.existing,
+          full: true,
+          help: credentialEdit.existing ? '填写新值将创建新版本，关联服务需重新验证连接。' : '仅用于匹配供应商的模型服务调用。',
+        },
+        { key: 'active', label: '允许新调用', type: 'choice', required: true, options: [{ value: 'true', label: '启用' }, { value: 'false', label: '停用' }] },
+      ]}
+      initial={credentialEdit.draft}
+      submitLabel={credentialEdit.existing ? '保存凭据变更' : '保存托管凭据'}
+      onSubmit={saveCredential}
+      onClose={() => setCredentialEdit(null)} />}
+
+    {deleting && !previewing && <EditorDialog title={isBuiltinProvider(deleting.provider.id) ? `恢复默认供应商 · ${deleting.provider.name}` : `删除供应商 · ${deleting.provider.name}`}
       fields={[{ key: 'confirm', label: `输入「${deleting.provider.name}」确认`, required: true }]}
-      initial={deleting.draft} submitLabel={isBuiltin(deleting.provider.id) ? '恢复默认' : '确认删除'} submitTone="danger"
+      initial={deleting.draft} submitLabel={isBuiltinProvider(deleting.provider.id) ? '恢复默认' : '确认删除'} submitTone="danger"
       onSubmit={deleteProvider} onClose={() => setDeleting(null)} />}
     {dialog}
   </>;

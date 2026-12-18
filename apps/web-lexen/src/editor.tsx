@@ -3,6 +3,7 @@ import { DateField } from './date-field';
 import { type IconName } from './icons';
 import { MultiSelect, type Option } from './multi-select';
 import { PersonField } from './person-picker';
+import { Select } from './select';
 import { PasswordInput, Modal } from './ui';
 import type { PersonQuery } from './api';
 
@@ -10,10 +11,12 @@ export type FieldSpec = {
   key: string;
   label: string;
   section?: string;
+  sectionNote?: ReactNode;
   type?: 'text' | 'number' | 'textarea' | 'select' | 'date' | 'datetime' | 'multiple' | 'person' | 'password' | 'choice';
   required?: boolean;
   disabled?: boolean;
   options?: Option[];
+  emptyText?: string;
   help?: string;
   placeholder?: string;
   min?: number;
@@ -23,15 +26,21 @@ export type FieldSpec = {
   personScope?: PersonQuery['scope'];
   projectId?: string;
   multiplePeople?: boolean;
+  action?: { label: string; onClick: (values: FormValues) => void };
   show?: (values: FormValues) => boolean;
-  onChange?: (value: string | string[], values: FormValues) => Partial<FormValues> | void;
+  onChange?: (value: string | string[], values: FormValues, previous: FormValues) => Partial<FormValues> | void;
 };
 export type FormValues = Record<string, string | string[]>;
 
-export function EditorDialog({ title, subtitle, icon, fields, initial, submitLabel = '保存', submitTone = 'primary', note, onSubmit, onClose, wide }: {
-  title: string; subtitle?: string; icon?: IconName; fields: FieldSpec[] | ((values: FormValues) => FieldSpec[]); initial: FormValues;
+export function EditorDialog({ title, subtitle, icon, mark, top, bottom, fields, initial, submitLabel = '保存', submitTone = 'primary', note, onSubmit, onClose, wide, size }: {
+  title: string | ((values: FormValues) => string); subtitle?: string; icon?: IconName;
+  mark?: ReactNode | ((values: FormValues) => ReactNode);
+  top?: ReactNode;
+  bottom?: (values: FormValues, patch: (updates: Partial<FormValues>) => void) => ReactNode;
+  fields: FieldSpec[] | ((values: FormValues, patch: (updates: Partial<FormValues>) => void) => FieldSpec[]);
+  initial: FormValues;
   submitLabel?: string; submitTone?: 'primary' | 'danger'; note?: ReactNode;
-  onSubmit: (values: FormValues) => Promise<unknown> | unknown; onClose: () => void; wide?: boolean;
+  onSubmit: (values: FormValues) => Promise<unknown> | unknown; onClose: () => void; wide?: boolean; size?: 'sm' | 'md' | 'lg' | 'xl';
 }) {
   const formId = useId();
   const [values, setValues] = useState<FormValues>(initial);
@@ -39,13 +48,22 @@ export function EditorDialog({ title, subtitle, icon, fields, initial, submitLab
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const current = (key: string) => values[key] ?? '';
-  const allFields = typeof fields === 'function' ? fields(values) : fields;
+  const patchValues = (updates: Partial<FormValues>) => {
+    setValues(previous => {
+      const next: FormValues = { ...previous };
+      for (const [k, v] of Object.entries(updates)) {
+        if (v !== undefined) next[k] = v;
+      }
+      return next;
+    });
+  };
+  const allFields = typeof fields === 'function' ? fields(values, patchValues) : fields;
   const visible = allFields.filter(field => !field.show || field.show(values));
 
   const setValue = (field: FieldSpec, value: string | string[]) => {
     setValues(previous => {
       const next: FormValues = { ...previous, [field.key]: value };
-      const patch = field.onChange?.(value, next);
+      const patch = field.onChange?.(value, next, previous);
       if (patch) {
         for (const [k, v] of Object.entries(patch)) {
           if (v !== undefined) next[k] = v;
@@ -77,8 +95,10 @@ export function EditorDialog({ title, subtitle, icon, fields, initial, submitLab
     }
   }
 
-  return <Modal title={title} subtitle={subtitle} icon={icon ?? (submitTone === 'danger' ? 'shield' : 'sliders')}
-    tone={submitTone === 'danger' ? 'danger' : 'default'} onClose={onClose} wide={wide} footer={
+  const resolvedTitle = typeof title === 'function' ? title(values) : title;
+  const resolvedMark = typeof mark === 'function' ? mark(values) : mark;
+  return <Modal title={resolvedTitle} subtitle={subtitle} icon={icon ?? (submitTone === 'danger' ? 'shield' : 'sliders')} mark={resolvedMark}
+    tone={submitTone === 'danger' ? 'danger' : 'default'} onClose={onClose} wide={wide} size={size} footer={
     <>
       <span className="foot-note">{note ?? '保存前会先预览权限与影响范围。'}</span>
       <div className="foot-actions">
@@ -89,6 +109,7 @@ export function EditorDialog({ title, subtitle, icon, fields, initial, submitLab
       </div>
     </>
   }>
+    {top}
     <form id={formId} className="editor-grid" onSubmit={event => void submit(event)}>
       {!visible.length && <p className="secondary is-full">没有可填写的字段。</p>}
       {visible.map((field, index) => {
@@ -100,19 +121,23 @@ export function EditorDialog({ title, subtitle, icon, fields, initial, submitLab
         const showSection = field.section && (index === 0 || visible[index - 1]?.section !== field.section);
         return <Fragment key={field.key}>
           {showSection && <div className="editor-section">{field.section}</div>}
+          {showSection && field.sectionNote && <div className="editor-section-note is-full">{field.sectionNote}</div>}
           <div className={`field ${full ? 'is-full' : ''}`}>
-          <label className="label" htmlFor={fieldId}>{field.label}{field.required && <span className="req" aria-hidden="true">*</span>}</label>
+          <div className="field-label-row">
+            <label className="label" htmlFor={fieldId}>{field.label}{field.required && <span className="req" aria-hidden="true">*</span>}</label>
+            {field.action && <button type="button" className="link-btn" onClick={() => field.action!.onClick(values)}>{field.action.label}</button>}
+          </div>
           {field.type === 'textarea' && <textarea id={fieldId} className={`textarea ${fieldError ? 'is-invalid' : ''}`} value={String(value)}
             placeholder={field.placeholder} disabled={field.disabled} aria-invalid={fieldError ? true : undefined} aria-describedby={describedBy}
             onChange={event => setValue(field, event.target.value)} />}
-          {field.type === 'select' && <select id={fieldId} className={`select ${fieldError ? 'is-invalid' : ''}`} value={String(value)}
-            disabled={field.disabled} aria-invalid={fieldError ? true : undefined} aria-describedby={describedBy}
-            onChange={event => setValue(field, event.target.value)}>
-            <option value="">请选择</option>
-            {field.options?.map(option => <option key={option.value} value={option.value} disabled={option.disabled}>{option.label}</option>)}
-          </select>}
+          {field.type === 'select' && <Select id={fieldId} options={field.options ?? []}
+            value={String(value)} placeholder={field.placeholder ?? '请选择'} emptyText={field.emptyText}
+            required={field.required} clearable={!field.required && !(field.options ?? []).some(o => o.value === '')}
+            invalid={!!fieldError} disabled={field.disabled} describedBy={describedBy}
+            onChange={next => setValue(field, next)} />}
           {field.type === 'multiple' && <MultiSelect id={fieldId} options={field.options ?? []}
             value={Array.isArray(value) ? value : []} onChange={next => setValue(field, next)}
+            emptyText={field.emptyText}
             required={field.required} invalid={!!fieldError} disabled={field.disabled} describedBy={describedBy} />}
           {field.type === 'person' && <PersonField id={fieldId} scope={field.personScope ?? 'directory'} projectId={field.projectId}
             multiple={field.multiplePeople ?? true} value={Array.isArray(value) ? value : value ? [String(value)] : []}
@@ -140,6 +165,7 @@ export function EditorDialog({ title, subtitle, icon, fields, initial, submitLab
         </div>
         </Fragment>;
       })}
+      {bottom && <div className="is-full">{bottom(values, patchValues)}</div>}
       {error && <div className="notice is-danger is-full" role="alert">{error}</div>}
     </form>
   </Modal>;

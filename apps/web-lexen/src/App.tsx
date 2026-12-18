@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { PlatformSnapshot } from '@ai-gateway/contracts';
 import { legacyWebUrl, loadBootstrap, loadState, logout as logoutRequest, UnauthenticatedError } from './api';
 import { Icon } from './icons';
+import type { ServiceOnboardingRequest } from './provider-onboarding';
 import { useEscapeLayer } from './ui';
 import { OverviewPage } from './pages/Overview';
 import { CallsPage, ReviewPage } from './pages/Calls';
@@ -10,7 +11,7 @@ import { OnlinePage, type OnlineRequest } from './pages/Online';
 import { QuotaPage } from './pages/Quota';
 import { AvailablePage } from './pages/Available';
 import { NotificationsPage } from './pages/Notifications';
-import { OnboardingPage } from './pages/Onboarding';
+import { OnboardingPage, type OnboardingRequest } from './pages/Onboarding';
 import { ApprovalsPage } from './pages/Approvals';
 import { KeysPage } from './pages/Keys';
 import { MembersPage } from './pages/Members';
@@ -68,6 +69,8 @@ export function App() {
   const [toast, setToast] = useState('');
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [onlineRequest, setOnlineRequest] = useState<OnlineRequest | undefined>();
+  const [serviceOnboarding, setServiceOnboarding] = useState<ServiceOnboardingRequest | undefined>();
+  const [onboardingRequest, setOnboardingRequest] = useState<OnboardingRequest | undefined>();
 
   const notify = useCallback((message: string) => setToast(message), []);
 
@@ -159,6 +162,16 @@ export function App() {
     navigate('online', 'personal');
   }, [navigate]);
 
+  const connectService = useCallback((providerId?: string, definitionId?: string) => {
+    setServiceOnboarding({ providerId, definitionId, token: crypto.randomUUID() });
+    navigate('models', 'operations');
+  }, [navigate]);
+
+  const usePlanForOnboarding = useCallback((planId: string) => {
+    setOnboardingRequest({ planId, token: crypto.randomUUID() });
+    navigate('onboarding', 'operations');
+  }, [navigate]);
+
   const switchSpace = useCallback((space: Space) => {
     if (!snapshot) return;
     navigate(landingPage(snapshot.actor, space), space);
@@ -215,7 +228,9 @@ export function App() {
           const active = routeKey(entry) === routeKey(route);
           return <div key={routeKey(entry)} hidden={!active}>
             <PageBody snapshot={snapshot} route={entry} active={active} navigate={navigate} notify={notify} refresh={refresh}
-              onlineRequest={onlineRequest} onConsumeRequest={() => setOnlineRequest(undefined)} onUseModel={useModel} />
+              onlineRequest={onlineRequest} onConsumeRequest={() => setOnlineRequest(undefined)} onUseModel={useModel}
+              serviceOnboarding={serviceOnboarding} onConsumeServiceOnboarding={() => setServiceOnboarding(undefined)} onConnectService={connectService}
+              onboardingRequest={onboardingRequest} onConsumeOnboarding={() => setOnboardingRequest(undefined)} onUsePlan={usePlanForOnboarding} />
           </div>;
         })}
       </div>
@@ -226,11 +241,15 @@ export function App() {
   </div>;
 }
 
-function PageBody({ snapshot, route, active, navigate, notify, refresh, onlineRequest, onConsumeRequest, onUseModel }: {
+function PageBody({ snapshot, route, active, navigate, notify, refresh, onlineRequest, onConsumeRequest, onUseModel, serviceOnboarding, onConsumeServiceOnboarding, onConnectService, onboardingRequest, onConsumeOnboarding, onUsePlan }: {
   snapshot: PlatformSnapshot; route: Route; active: boolean; navigate: (page: string, space?: Space) => void;
   notify: (message: string) => void; refresh: () => Promise<boolean>;
   onlineRequest?: OnlineRequest; onConsumeRequest: () => void;
   onUseModel: (purposeId: string, modelId: string) => void;
+  serviceOnboarding?: ServiceOnboardingRequest; onConsumeServiceOnboarding: () => void;
+  onConnectService: (providerId?: string, definitionId?: string) => void;
+  onboardingRequest?: OnboardingRequest; onConsumeOnboarding: () => void;
+  onUsePlan: (planId: string) => void;
 }) {
   switch (route.page) {
     case 'overview':
@@ -252,9 +271,11 @@ function PageBody({ snapshot, route, active, navigate, notify, refresh, onlineRe
     case 'notifications':
       return <NotificationsPage data={snapshot} page={route.page} space={route.space} onNavigate={page => navigate(page)} onToast={notify} onRefresh={refresh} />;
     case 'onboarding':
-      return <OnboardingPage data={snapshot} page={route.page} space={route.space} onNavigate={page => navigate(page)} onRefresh={refresh} onToast={notify} />;
+      return <OnboardingPage data={snapshot} page={route.page} space={route.space} onNavigate={page => navigate(page)} onRefresh={refresh} onToast={notify}
+        request={onboardingRequest} onConsume={onConsumeOnboarding} />;
     case 'plans':
-      return <PlansPage data={snapshot} page={route.page} space={route.space} onNavigate={page => navigate(page)} onRefresh={refresh} onToast={notify} />;
+      return <PlansPage data={snapshot} page={route.page} space={route.space} onNavigate={page => navigate(page)} onRefresh={refresh} onToast={notify}
+        onUsePlan={onUsePlan} />;
     case 'approvals':
       return <ApprovalsPage data={snapshot} page={route.page} space={route.space} onNavigate={page => navigate(page)} onRefresh={refresh} onToast={notify} />;
     case 'members':
@@ -272,11 +293,12 @@ function PageBody({ snapshot, route, active, navigate, notify, refresh, onlineRe
     case 'settings':
       return <SettingsPage data={snapshot} page={route.page} space={route.space} onNavigate={page => navigate(page)} onRefresh={refresh} onToast={notify} />;
     case 'catalog':
-      return <CatalogPage data={snapshot} page={route.page} space={route.space} onNavigate={page => navigate(page)} onRefresh={refresh} onToast={notify} />;
+      return <CatalogPage data={snapshot} page={route.page} space={route.space} onNavigate={page => navigate(page)} onRefresh={refresh} onToast={notify} onConnectService={onConnectService} />;
     case 'providers':
-      return <ProvidersPage data={snapshot} page={route.page} space={route.space} onNavigate={page => navigate(page)} onRefresh={refresh} onToast={notify} />;
+      return <ProvidersPage data={snapshot} page={route.page} space={route.space} onNavigate={page => navigate(page)} onRefresh={refresh} onToast={notify} onConnectService={onConnectService} />;
     case 'models':
-      return <ModelsPage data={snapshot} page={route.page} space={route.space} onNavigate={page => navigate(page)} onRefresh={refresh} onToast={notify} />;
+      return <ModelsPage data={snapshot} page={route.page} space={route.space} onNavigate={page => navigate(page)} onRefresh={refresh} onToast={notify}
+        onboardingRequest={serviceOnboarding} onConsumeOnboarding={onConsumeServiceOnboarding} />;
     case 'pools':
       return <PoolsPage data={snapshot} page={route.page} space={route.space} onNavigate={page => navigate(page)} onRefresh={refresh} onToast={notify} />;
     case 'capacity':

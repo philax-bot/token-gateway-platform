@@ -6,6 +6,7 @@ import { EditorDialog, type FormValues } from '../editor';
 import { useCommands } from '../commands';
 import { AreaNav, EmptyState, Modal, PageHead, StatStrip } from '../ui';
 import { Icon } from '../icons';
+import { Select } from '../select';
 import { areaOf, pageBadges, type Space } from '../nav';
 import { date, dateTime, integer, todayStamp } from '../format';
 
@@ -206,15 +207,15 @@ export function SettingsPage({ data, page, space, onNavigate, onRefresh, onToast
           <label className="field grow"><span className="label">关键词</span>
             <input className="input" value={auditFilters.search} placeholder="人员、对象、说明或记录编号" onChange={e => setAuditFilters(f => ({ ...f, search: e.target.value }))} /></label>
           <label className="field"><span className="label">操作人</span>
-            <select className="select" value={auditFilters.actorId} onChange={e => setAuditFilters(f => ({ ...f, actorId: e.target.value }))}>
-              <option value="">全部操作人</option>
-              {auditCatalog.actors.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
-            </select></label>
+            <Select value={auditFilters.actorId} onChange={value => setAuditFilters(f => ({ ...f, actorId: value }))} options={[
+              { value: '', label: '全部操作人' },
+              ...auditCatalog.actors.map(a => ({ value: a.id, label: a.name })),
+            ]} /></label>
           <label className="field"><span className="label">操作类型</span>
-            <select className="select" value={auditFilters.action} onChange={e => setAuditFilters(f => ({ ...f, action: e.target.value }))}>
-              <option value="">全部操作</option>
-              {auditCatalog.actions.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
-            </select></label>
+            <Select value={auditFilters.action} onChange={value => setAuditFilters(f => ({ ...f, action: value }))} options={[
+              { value: '', label: '全部操作' },
+              ...auditCatalog.actions.map(a => ({ value: a.id, label: a.name })),
+            ]} /></label>
           <label className="field"><span className="label">开始日期</span>
             <DateField id="audit-from" value={auditFilters.from} onChange={v => setAuditFilters(f => ({ ...f, from: v }))} compact /></label>
           <label className="field"><span className="label">结束日期</span>

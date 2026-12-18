@@ -54,6 +54,10 @@ export class PlatformController {
   execute(@Req() request:UserRequest,@Body() body:PlatformCommand){return this.platform.execute(request.actor.id,body);}
   @Post('/services/:id/acceptance') @HttpCode(200)
   acceptance(@Req() request:UserRequest,@Param('id') id:string,@Body() body:Record<string,unknown>){return this.platform.acceptService(request.actor.id,id,body);}
+  @Post('/services/discover-models') @HttpCode(200)
+  discoverModels(@Req() request:UserRequest,@Body() body:Record<string,unknown>={}){
+    return this.platform.discoverModels(request.actor.id,body);
+  }
   @Post('/services/:id/verify') @HttpCode(200)
   verify(@Req() request:UserRequest,@Param('id') id:string,@Body() body:Record<string,unknown>={}){return this.platform.verifyService(request.actor.id,id,body);}
   @Get('/services/:id/verifications')

@@ -5,6 +5,7 @@ import { EditorDialog, type FieldSpec, type FormValues } from '../editor';
 import { useCommands } from '../commands';
 import { AreaNav, EmptyState, Modal, OutcomePill, PageHead, Pill, StatStrip } from '../ui';
 import { Icon } from '../icons';
+import { Select } from '../select';
 import { areaOf, pageBadges, type Space } from '../nav';
 import { date, dateTime, integer, labelBillable, money, todayStamp } from '../format';
 
@@ -227,14 +228,18 @@ export function ApplicationsPage({ data, page, space, onNavigate, onRefresh, onT
         <label className="field grow"><span className="label">搜索</span>
           <input className="input" value={query} placeholder="名称、接入用途或负责人" onChange={e => setQuery(e.target.value)} /></label>
         <label className="field"><span className="label">状态</span>
-          <select className="select" value={stateFilter} onChange={e => setStateFilter(e.target.value)}>
-            <option value="">全部状态</option><option value="active">已启用</option><option value="paused">已暂停</option>
-            <option value="nokey">无有效密钥</option><option value="nobalance">额度模式余额不足</option>
-          </select></label>
+          <Select value={stateFilter} onChange={setStateFilter} options={[
+            { value: '', label: '全部状态' },
+            { value: 'active', label: '已启用' },
+            { value: 'paused', label: '已暂停' },
+            { value: 'nokey', label: '无有效密钥' },
+            { value: 'nobalance', label: '额度模式余额不足' },
+          ]} /></label>
         <label className="field"><span className="label">负责人</span>
-          <select className="select" value={scope} onChange={e => setScope(e.target.value)}>
-            <option value="">全部负责人</option><option value="owned">我负责的</option>
-          </select></label>
+          <Select value={scope} onChange={setScope} options={[
+            { value: '', label: '全部负责人' },
+            { value: 'owned', label: '我负责的' },
+          ]} /></label>
       </div>
       <div className="card-body tight">
         {rows.length ? <div className="table-scroll"><table>

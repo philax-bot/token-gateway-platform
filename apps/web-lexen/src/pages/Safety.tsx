@@ -6,6 +6,7 @@ import { EditorDialog, type FormValues } from '../editor';
 import { useCommands } from '../commands';
 import { AreaNav, EmptyState, PageHead, Pill, StatStrip } from '../ui';
 import { Icon } from '../icons';
+import { Select } from '../select';
 import { areaOf, pageBadges, type Space } from '../nav';
 import { dateTime, integer, labelPurpose, todayStamp } from '../format';
 
@@ -137,19 +138,21 @@ export function SafetyPage({ data, page, space, active, onNavigate, onRefresh, o
         </div>
         <div className="filter-bar">
           <label className="field"><span className="label">处理结果</span>
-            <select className="select" value={filters.action} onChange={e => setFilters(f => ({ ...f, action: e.target.value }))}>
-              <option value="">全部结果</option><option value="block">拦截</option><option value="observe">仅记录</option>
-            </select></label>
+            <Select value={filters.action} onChange={value => setFilters(f => ({ ...f, action: value }))} options={[
+              { value: '', label: '全部结果' },
+              { value: 'block', label: '拦截' },
+              { value: 'observe', label: '仅记录' },
+            ]} /></label>
           <label className="field"><span className="label">命中类别</span>
-            <select className="select" value={filters.category} onChange={e => setFilters(f => ({ ...f, category: e.target.value }))}>
-              <option value="">全部类别</option>
-              {Object.entries(categories).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-            </select></label>
+            <Select value={filters.category} onChange={value => setFilters(f => ({ ...f, category: value }))} options={[
+              { value: '', label: '全部类别' },
+              ...Object.entries(categories).map(([v, l]) => ({ value: v, label: l })),
+            ]} /></label>
           <label className="field"><span className="label">模型</span>
-            <select className="select" value={filters.modelId} onChange={e => setFilters(f => ({ ...f, modelId: e.target.value }))}>
-              <option value="">全部模型</option>
-              {modelOptions.map(m => <option key={m.value} value={m.value}>{m.label}</option>)}
-            </select></label>
+            <Select value={filters.modelId} onChange={value => setFilters(f => ({ ...f, modelId: value }))} options={[
+              { value: '', label: '全部模型' },
+              ...modelOptions,
+            ]} /></label>
           <label className="field"><span className="label">请求编号</span>
             <input className="input" value={filters.requestId} placeholder="精确匹配" onChange={e => setFilters(f => ({ ...f, requestId: e.target.value }))} /></label>
           <label className="field"><span className="label">开始时间</span>

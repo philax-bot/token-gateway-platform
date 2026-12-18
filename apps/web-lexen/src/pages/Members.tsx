@@ -3,6 +3,7 @@ import type { PlatformSnapshot } from '@ai-gateway/contracts';
 import { EditorDialog, type FieldSpec, type FormValues } from '../editor';
 import { useCommands } from '../commands';
 import { AreaNav, EmptyState, PageHead, Pill } from '../ui';
+import { Select } from '../select';
 import { areaOf, pageBadges, type Space } from '../nav';
 import { date, todayStamp } from '../format';
 
@@ -170,13 +171,16 @@ export function MembersPage({ data, page, space, onNavigate, onRefresh, onToast 
           <label className="field grow"><span className="label">搜索</span>
             <input className="input" value={query} placeholder="姓名、账号、组织或标签" onChange={event => setQuery(event.target.value)} /></label>
           <label className="field"><span className="label">组织</span>
-            <select className="select" value={organizationId} onChange={event => setOrganizationId(event.target.value)}>
-              <option value="">全部组织</option>{organizations.map(item => <option key={item.id} value={item.id}>{orgPath(data.organizations, item.id)}</option>)}
-            </select></label>
+            <Select value={organizationId} onChange={setOrganizationId} options={[
+              { value: '', label: '全部组织' },
+              ...organizations.map(item => ({ value: item.id, label: orgPath(data.organizations, item.id) })),
+            ]} /></label>
           <label className="field"><span className="label">类型</span>
-            <select className="select" value={category} onChange={event => setCategory(event.target.value)}>
-              <option value="">全部类型</option><option value="employee">员工</option><option value="contractor">外部协作</option>
-            </select></label>
+            <Select value={category} onChange={setCategory} options={[
+              { value: '', label: '全部类型' },
+              { value: 'employee', label: '员工' },
+              { value: 'contractor', label: '外部协作' },
+            ]} /></label>
         </div>
         <div className="card-body tight">
           {rows.length ? <div className="table-scroll"><table>

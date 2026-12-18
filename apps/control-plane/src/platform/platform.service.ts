@@ -4,6 +4,7 @@ import {runModelAcceptance} from './model-acceptance';
 import {queryPeople,queryPeopleOrganizations} from './people-query';
 import {publicUpstreamCredential,routeSecret,frozenServiceCredential,prepareServiceCredentialBinding} from './upstream-credentials';
 import {serviceBaseUrl} from './model-configuration';
+import {discoverModels} from './model-discovery';
 import {simulatePoolRouting} from './routing-simulation';
 import {modelProviders} from '@ai-gateway/contracts';
 import {prepareQuotaChange} from './quota-changes';
@@ -487,6 +488,13 @@ export class PlatformService {
     const result=await runModelAcceptance(state,this.store,actorId,serviceId,input);
     if(!result.replayed)await this.repository.transact(async tx=>{tx.state.audit.push({id:newId('audit'),actorId,action:'service.acceptance',objectId:serviceId,reason:'实际模型接入验收',createdAt:now(),detail:{runId:result.run.id,configVersion:result.run.configVersion,probe:input.probe,definitionId:input.definitionId,maxCost:input.maxCost}});},{runtimeOnly:true,incrementRevision:false,diagnosticContext:'service_verification'});
     return result;
+  }
+  async discoverModels(actorId:string,body:Record<string,unknown>){
+    const state=await this.repository.read();
+    const actor=activeMember(state,actorId);
+    operator(actor,'models.write');
+    operator(actor,'verification.run');
+    return discoverModels(state,body);
   }
   async verifyService(actorId:string,serviceId:string,body:Record<string,unknown>={}){
     const before=await this.repository.read();operator(activeMember(before,actorId),'verification.run');const service=pick(before.services,serviceId,'service');

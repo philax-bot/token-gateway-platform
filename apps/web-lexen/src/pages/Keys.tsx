@@ -4,6 +4,7 @@ import { EditorDialog, type FormValues } from '../editor';
 import { useCommands } from '../commands';
 import { AreaNav, EmptyState, Modal, PageHead, Pill } from '../ui';
 import { Icon } from '../icons';
+import { Select } from '../select';
 import { areaOf, pageBadges, type Space } from '../nav';
 import { date, dateTime, relative, todayStamp } from '../format';
 
@@ -137,13 +138,20 @@ export function KeysPage({ data, page, space, onNavigate, onRefresh, onToast }: 
         <label className="field grow"><span className="label">搜索</span>
           <input className="input" value={query} placeholder="名称、脱敏标识、所有者或对象" onChange={event => setQuery(event.target.value)} /></label>
         <label className="field"><span className="label">用途</span>
-          <select className="select" value={purpose} onChange={event => setPurpose(event.target.value)}>
-            <option value="">全部用途</option><option value="personal">个人日常</option><option value="project">项目成员</option><option value="application">独立应用</option>
-          </select></label>
+          <Select value={purpose} onChange={setPurpose} options={[
+            { value: '', label: '全部用途' },
+            { value: 'personal', label: '个人日常' },
+            { value: 'project', label: '项目成员' },
+            { value: 'application', label: '独立应用' },
+          ]} /></label>
         <label className="field"><span className="label">状态</span>
-          <select className="select" value={status} onChange={event => setStatus(event.target.value)}>
-            <option value="">全部状态</option><option value="active">有效</option><option value="disabled">已停用</option><option value="revoked">已吊销</option><option value="expired">已过期</option>
-          </select></label>
+          <Select value={status} onChange={setStatus} options={[
+            { value: '', label: '全部状态' },
+            { value: 'active', label: '有效' },
+            { value: 'disabled', label: '已停用' },
+            { value: 'revoked', label: '已吊销' },
+            { value: 'expired', label: '已过期' },
+          ]} /></label>
       </div>
       <div className="card-body tight">
         {rows.length ? <div className="table-scroll"><table>
@@ -194,11 +202,10 @@ export function KeysPage({ data, page, space, onNavigate, onRefresh, onToast }: 
               <button key={id} type="button" role="tab" aria-selected={guideTool === id} className={guideTool === id ? 'is-active' : ''}
                 onClick={() => setGuideTool(id)}>{label}</button>)}
           </div>
-          {chatModels.length > 0 && <label className="field" style={{ margin: 0, minWidth: 220 }}>
-            <select className="select" aria-label="示例模型" value={selectedModel} onChange={event => setGuideModel(event.target.value)}>
-              {chatModels.map(model => <option key={model.id} value={model.modelId}>{model.name} · {model.modelId}</option>)}
-            </select>
-          </label>}
+          {chatModels.length > 0 && <div className="field" style={{ margin: 0, minWidth: 240 }}>
+            <Select ariaLabel="示例模型" value={selectedModel} onChange={setGuideModel}
+              options={chatModels.map(model => ({ value: model.modelId, label: `${model.name} · ${model.modelId}` }))} />
+          </div>}
         </div>
         <pre className="code-block">{snippet}</pre>
       </div>

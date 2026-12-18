@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import type { PlatformSnapshot } from '@ai-gateway/contracts';
 import { Icon } from '../icons';
+import { Select } from '../select';
 import { AreaNav, EmptyState, Field, PageHead, Pill } from '../ui';
 import { callRelations, gatewayBaseUrl, gatewayFailureMessage, onlineCredential, quoteOnline, type OnlineQuote } from '../api';
 import { areaOf, pageBadges, type Space } from '../nav';
@@ -218,20 +219,21 @@ export function OnlinePage({ data, page, space, onNavigate, onRefresh, request, 
       <div className="card-head"><h2 id="online-settings-title">会话设置</h2></div>
       <div className="card-body">
         <Field label="使用用途" required htmlFor="online-purpose">
-          <select id="online-purpose" className="select" value={purpose.id} onChange={event => {
-            setPurposeId(event.target.value); setQuote(null); setReceipt(null); setError('');
-          }}>
-            {purposes.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-          </select>
+          <Select id="online-purpose" value={purpose.id}
+            options={purposes.map(item => ({ value: item.id, label: item.name }))}
+            onChange={value => {
+              setPurposeId(value); setQuote(null); setReceipt(null); setError('');
+            }} />
         </Field>
         <Field label="模型" required htmlFor="online-model" help={selected ? undefined : '当前用途没有可直接使用的对话模型。'}>
-          <select id="online-model" className="select" value={selected ? model : ''} onChange={event => {
-            setModel(event.target.value); setQuote(null); setReceipt(null); setError('');
-          }}>
-            {models.map(item => <option key={item.modelId} value={item.modelId}>
-              {item.name} · {STATUS_LABEL[item.status] ?? item.status}
-            </option>)}
-          </select>
+          <Select id="online-model" value={selected ? model : ''} emptyText="当前用途没有可用的对话模型"
+            options={models.map(item => ({
+              value: item.modelId,
+              label: `${item.name} · ${STATUS_LABEL[item.status] ?? item.status}`,
+            }))}
+            onChange={value => {
+              setModel(value); setQuote(null); setReceipt(null); setError('');
+            }} />
         </Field>
         <Field label="最多输出 Token（可选）" htmlFor="online-max" help="留空使用上游默认值，仍受管理员设置的输出限制约束。">
           <input id="online-max" className="input" type="number" min={1} inputMode="numeric" value={maxOutput}

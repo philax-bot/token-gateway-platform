@@ -1,13 +1,14 @@
 import { useMemo, useState } from 'react';
 import {
   catalogPriceRange, filterModelCatalog, hasPermission, METER_UNITS, MODEL_CAPABILITIES, MODEL_KINDS,
-  modelCatalog, modelProviders, type CatalogFilter, type CatalogModel, type CatalogStage, type Member,
+  modelCatalog, type CatalogFilter, type CatalogModel, type CatalogStage, type Member,
   type ModelDefinition, type PlatformSnapshot,
 } from '@ai-gateway/contracts';
 import { EditorDialog, type FieldSpec, type FormValues } from '../editor';
 import { useCommands } from '../commands';
 import { AreaNav, EmptyState, Modal, PageHead, Pill, StatStrip } from '../ui';
 import { Icon } from '../icons';
+import { Select } from '../select';
 import { areaOf, pageBadges, type Space } from '../nav';
 import { integer } from '../format';
 
@@ -26,9 +27,10 @@ function priceRangeText(row: CatalogModel, field: Parameters<typeof catalogPrice
   return range ? range.min === range.max ? fmtPrice(range.min) : `${fmtPrice(range.min)}–${fmtPrice(range.max)}` : '未确认';
 }
 
-export function CatalogPage({ data, page, space, onNavigate, onRefresh, onToast }: {
+export function CatalogPage({ data, page, space, onNavigate, onRefresh, onToast, onConnectService }: {
   data: PlatformSnapshot; page: string; space: Space;
   onNavigate: (page: string) => void; onRefresh: () => Promise<boolean>; onToast: (message: string) => void;
+  onConnectService?: (providerId?: string, definitionId?: string) => void;
 }) {
   const area = areaOf(page, space);
   const badges = pageBadges(data);
@@ -46,7 +48,6 @@ export function CatalogPage({ data, page, space, onNavigate, onRefresh, onToast 
   const [detailRow, setDetailRow] = useState<CatalogModel | null>(null);
   const [editing, setEditing] = useState<{ existing?: ModelDefinition; draft: FormValues } | null>(null);
 
-  const providers = useMemo(() => modelProviders(data.providers), [data.providers]);
   const all = useMemo(() => modelCatalog(data), [data]);
   const filterSpec: CatalogFilter = useMemo(() => ({
     query, active: activeFilter, stage: stage || undefined, serviceId: serviceId || undefined, poolId: poolId || undefined,
@@ -61,13 +62,13 @@ export function CatalogPage({ data, page, space, onNavigate, onRefresh, onToast 
       existing,
       draft: existing ? {
         name: existing.name, modelId: existing.modelId, kind: existing.kind ?? 'chat',
-        vendor: existing.vendor ?? '', providerIds: existing.providerIds ?? [],
+        vendor: existing.vendor ?? '',
         contextTokens: String(existing.contextTokens), description: existing.description ?? '',
         capabilities: existing.capabilities ?? [], maxOutputTokens: existing.maxOutputTokens?.toString() ?? '',
         estimatedOutputTokens: existing.estimatedOutputTokens?.toString() ?? '',
         active: String(existing.active),
       } : {
-        name: '', modelId: '', kind: 'chat', vendor: '', providerIds: [],
+        name: '', modelId: '', kind: 'chat', vendor: '',
         contextTokens: '32768', description: '', capabilities: [], maxOutputTokens: '', estimatedOutputTokens: '', active: 'true',
       },
     });
@@ -82,7 +83,6 @@ export function CatalogPage({ data, page, space, onNavigate, onRefresh, onToast 
       modelId: String(values.modelId).trim(),
       kind: values.kind,
       vendor: String(values.vendor ?? '').trim(),
-      providerIds: Array.isArray(values.providerIds) ? values.providerIds : [],
       contextTokens: Number(values.contextTokens),
       description: String(values.description ?? '').trim(),
       capabilities: Array.isArray(values.capabilities) ? values.capabilities : [],
@@ -93,32 +93,23 @@ export function CatalogPage({ data, page, space, onNavigate, onRefresh, onToast 
     if (outcome.executed) setEditing(null);
   }
 
-  const fields = (values: FormValues): FieldSpec[] => [
-    { key: 'name', label: '显示名称', required: true, placeholder: '例如：DeepSeek Chat' },
-    { key: 'modelId', label: '对外模型标识', required: true, placeholder: '例如：deepseek-chat' },
+  const fields = (): FieldSpec[] => [
+    { key: 'name', label: '显示名称', section: '核心运行配置', required: true, placeholder: '例如：DeepSeek Chat' },
+    { key: 'modelId', label: '对外模型标识', section: '核心运行配置', required: true, placeholder: '例如：deepseek-chat' },
     {
-      key: 'kind', label: '模型类型', type: 'select', required: true,
+      key: 'kind', label: '模型类型', section: '核心运行配置', type: 'select', required: true,
       options: Object.entries(MODEL_KINDS).map(([value, label]) => ({ value, label })),
-      onChange: (nextKind, current) => ({
-        providerIds: (Array.isArray(current.providerIds) ? current.providerIds : [])
-          .filter(id => providers.some(p => p.id === id && p.kinds.some(k => k === nextKind))),
-      }),
     },
-    { key: 'vendor', label: '厂商', placeholder: '面向用户展示，可选' },
+    { key: 'contextTokens', label: '上下文 Token 上限', section: '核心运行配置', type: 'number', required: true, min: 1 },
+    { key: 'active', label: '状态', section: '核心运行配置', type: 'choice', required: true, options: [{ value: 'true', label: '启用' }, { value: 'false', label: '停用' }] },
+    { key: 'vendor', label: '原厂（可选）', section: '展示与可选资料', placeholder: '仅用于展示和搜索，可选' },
+    { key: 'maxOutputTokens', label: '最大输出 Token（选型参考）', section: '展示与可选资料', type: 'number', min: 1 },
+    { key: 'estimatedOutputTokens', label: '预占预计输出 Token', section: '展示与可选资料', type: 'number', min: 1, help: '仅用于事前预占估算，留空默认 16384。' },
     {
-      key: 'providerIds', label: '关联供应商', type: 'multiple',
-      options: providers.filter(p => p.kinds.some(k => k === values.kind)).map(p => ({ value: p.id, label: `${p.name}${p.active ? '' : '（停用）'}` })),
-      help: '接入模型服务时可在这些供应商下选择此模型。',
-    },
-    { key: 'contextTokens', label: '上下文 Token 上限', type: 'number', required: true, min: 1 },
-    { key: 'maxOutputTokens', label: '最大输出 Token（选型参考）', type: 'number', min: 1 },
-    { key: 'estimatedOutputTokens', label: '预占预计输出 Token', type: 'number', min: 1, help: '仅用于事前预占估算，留空默认 16384。' },
-    {
-      key: 'capabilities', label: '已确认接入能力', type: 'multiple',
+      key: 'capabilities', label: '已确认接入能力', section: '展示与可选资料', type: 'multiple',
       options: Object.entries(MODEL_CAPABILITIES).map(([value, label]) => ({ value, label })),
     },
-    { key: 'description', label: '能力说明', type: 'textarea', placeholder: '一两句话介绍定位与适用任务' },
-    { key: 'active', label: '状态', type: 'choice', required: true, options: [{ value: 'true', label: '启用' }, { value: 'false', label: '停用' }] },
+    { key: 'description', label: '能力说明', section: '展示与可选资料', type: 'textarea', placeholder: '一两句话介绍定位与适用任务' },
   ];
 
   if (!canRead) return <div className="card"><EmptyState icon="lock" title="没有模型管理权限"
@@ -150,24 +141,26 @@ export function CatalogPage({ data, page, space, onNavigate, onRefresh, onToast 
         <label className="field grow"><span className="label">搜索模型</span>
           <input className="input" value={query} placeholder="名称、对外标识、说明或来源" onChange={e => setQuery(e.target.value)} /></label>
         <label className="field"><span className="label">状态</span>
-          <select className="select" value={activeFilter} onChange={e => setActiveFilter(e.target.value as 'active' | 'all' | 'inactive')}>
-            <option value="active">启用模型</option><option value="all">含已停用</option><option value="inactive">仅已停用</option>
-          </select></label>
+          <Select value={activeFilter} onChange={value => setActiveFilter(value as 'active' | 'all' | 'inactive')} options={[
+            { value: 'active', label: '启用模型' },
+            { value: 'all', label: '含已停用' },
+            { value: 'inactive', label: '仅已停用' },
+          ]} /></label>
         <label className="field"><span className="label">开放情况</span>
-          <select className="select" value={stage} onChange={e => setStage(e.target.value as CatalogStage | '')}>
-            <option value="">全部情况</option>
-            {Object.entries(stages).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
-          </select></label>
+          <Select value={stage} onChange={value => setStage(value as CatalogStage | '')} options={[
+            { value: '', label: '全部情况' },
+            ...Object.entries(stages).map(([id, label]) => ({ value: id, label })),
+          ]} /></label>
         <label className="field"><span className="label">模型服务</span>
-          <select className="select" value={serviceId} onChange={e => setServiceId(e.target.value)}>
-            <option value="">全部服务</option>
-            {data.services.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
-          </select></label>
+          <Select value={serviceId} onChange={setServiceId} options={[
+            { value: '', label: '全部服务' },
+            ...data.services.map(s => ({ value: s.id, label: s.name })),
+          ]} /></label>
         <label className="field"><span className="label">模型池</span>
-          <select className="select" value={poolId} onChange={e => setPoolId(e.target.value)}>
-            <option value="">全部模型池</option>
-            {data.pools.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
-          </select></label>
+          <Select value={poolId} onChange={setPoolId} options={[
+            { value: '', label: '全部模型池' },
+            ...data.pools.map(p => ({ value: p.id, label: p.name })),
+          ]} /></label>
       </div>
       <div className="card-body tight">
         {rows.length ? <div className="table-scroll"><table>
@@ -212,7 +205,12 @@ export function CatalogPage({ data, page, space, onNavigate, onRefresh, onToast 
     {detailRow && <Modal title={`模型详情 · ${detailRow.definition.name}`} subtitle={`对外标识 ${detailRow.definition.modelId}`} icon="layers" wide onClose={() => setDetailRow(null)}
       footer={<div className="foot-actions">
         {canWrite && <button type="button" className="btn" onClick={() => { const def = detailRow.definition; setDetailRow(null); openEditor(def); }}>编辑模型定义</button>}
-        <button type="button" className="btn btn-primary" onClick={() => setDetailRow(null)}>关闭</button>
+        {canWrite && onConnectService && detailRow.definition.active && <button type="button" className="btn btn-primary" onClick={() => {
+          const def = detailRow.definition;
+          setDetailRow(null);
+          onConnectService(undefined, def.id);
+        }}>接入模型服务</button>}
+        <button type="button" className="btn" onClick={() => setDetailRow(null)}>关闭</button>
       </div>}>
       <dl className="detail-lead">
         <div><dt>开放状态</dt><dd><Pill tone={stageTone(detailRow.stage)}>{stages[detailRow.stage]}</Pill></dd></div>

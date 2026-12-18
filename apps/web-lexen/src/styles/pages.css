@@ -378,6 +378,7 @@
 .filter-bar .field.grow { flex: 1 1 220px; }
 .filter-bar .input { height: 38px; padding: 0 12px; }
 .filter-bar .select { height: 38px; padding: 0 32px 0 12px; line-height: 36px; }
+.filter-bar .select-trigger { height: 38px; padding: 0 10px 0 12px; font-size: 13px; }
 .filter-group { display: flex; flex-direction: column; gap: 6px; }
 .filter-group > .label { display: flex; align-items: center; gap: 6px; color: #344463; font-size: 13px; line-height: 1.45; font-weight: 600; }
 .filter-group .row { gap: 6px; }
@@ -404,6 +405,7 @@
 .steps li { flex: 1 1 160px; }
 .steps button { display: flex; align-items: center; gap: 9px; width: 100%; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: #fff; color: var(--muted); font-size: 12.5px; text-align: left; }
 .steps button:disabled { cursor: default; }
+.steps li:not(.is-current) button:not(:disabled):hover { border-color: #cfe1f6; background: #f8fbff; }
 .steps button span { display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: var(--bg-2); color: var(--muted-2); font: 650 11px/1 var(--mono); flex: none; }
 .steps li.is-current button { border-color: #bcd2f8; background: var(--blue-soft); color: var(--navy); font-weight: 650; }
 .steps li.is-current button span { background: var(--navy); color: #fff; }

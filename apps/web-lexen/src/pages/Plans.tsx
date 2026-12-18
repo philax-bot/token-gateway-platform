@@ -6,9 +6,10 @@ import { AreaNav, EmptyState, PageHead, Pill } from '../ui';
 import { areaOf, pageBadges, type Space } from '../nav';
 import { money, todayStamp } from '../format';
 
-export function PlansPage({ data, page, space, onNavigate, onRefresh, onToast }: {
+export function PlansPage({ data, page, space, onNavigate, onRefresh, onToast, onUsePlan }: {
   data: PlatformSnapshot; page: string; space: Space;
   onNavigate: (page: string) => void; onRefresh: () => Promise<boolean>; onToast: (message: string) => void;
+  onUsePlan: (planId: string) => void;
 }) {
   const area = areaOf(page, space);
   const badges = pageBadges(data);
@@ -117,6 +118,10 @@ export function PlansPage({ data, page, space, onNavigate, onRefresh, onToast }:
     {hasPlans ? <div className="plan-grid">
       {data.plans.slice().sort((a, b) => Number(b.active) - Number(a.active) || a.name.localeCompare(b.name, 'zh-CN')).map(plan => {
         const count = planModels(plan);
+        const canUse = plan.active && count > 0;
+        const blockedHint = !plan.active
+          ? '方案已停用，无法用于开通'
+          : count === 0 ? '模型池没有开放且可用的模型，暂时不能用于开通' : undefined;
         return <article className={`card plan-card ${plan.active ? '' : 'is-blocked'}`} key={plan.id}>
           <div className="card-head">
             <h2>{plan.name}</h2>
@@ -136,7 +141,7 @@ export function PlansPage({ data, page, space, onNavigate, onRefresh, onToast }:
             {!count && plan.active && <p className="cell-sub" style={{ marginBottom: 10 }}>模型池没有开放且可用的模型，暂时不能用于开通。</p>}
             <div className="row-actions">
               <button type="button" className="link-btn" onClick={() => openEditor(plan)}>编辑</button>
-              <button type="button" className="link-btn" onClick={() => onNavigate('onboarding')}>用它开通</button>
+              <button type="button" className="link-btn" disabled={!canUse} title={blockedHint} onClick={() => onUsePlan(plan.id)}>用它开通</button>
             </div>
           </div>
         </article>;

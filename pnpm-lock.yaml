@@ -102,6 +102,9 @@ importers:
       '@vitejs/plugin-react':
         specifier: ^4.4.1
         version: 4.4.1(vite@6.4.4(@types/node@22.20.5)(tsx@4.23.15))
+      exceljs:
+        specifier: 4.4.0
+        version: 4.4.0
       react:
         specifier: ^19.1.0
         version: 19.3.1

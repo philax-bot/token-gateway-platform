@@ -4,6 +4,7 @@ import { Icon } from '../icons';
 import { AreaNav, BillablePill, Modal, OutcomePill, PageHead, StatStrip } from '../ui';
 import { DateField } from '../date-field';
 import { EditorDialog, type FormValues } from '../editor';
+import { Select } from '../select';
 import { useCommands } from '../commands';
 import { callRelations, queryCalls, type CallLog, type CallPage } from '../api';
 import { compactNumber, dateTime, integer, labelPurpose, labelSubject, money, timeAgoWindow, todayStamp } from '../format';
@@ -202,31 +203,30 @@ export function CallsPage({ data, space, page, onNavigate, onToast, onRefresh, i
               onKeyDown={event => { if (event.key === 'Enter') applySearch(); }} />
           </label>
           <label className="field span-4"><span className="label">模型</span>
-            <select className="select" value={filters.modelId} onChange={event => setFilters(current => ({ ...current, modelId: event.target.value }))}>
-              <option value="">全部模型</option>
-              {models.map(model => <option key={model.id} value={model.modelId}>{model.name}</option>)}
-            </select>
+            <Select value={filters.modelId} onChange={value => setFilters(current => ({ ...current, modelId: value }))} options={[
+              { value: '', label: '全部模型' },
+              ...models.map(model => ({ value: model.modelId, label: model.name })),
+            ]} />
           </label>
           <label className="field span-4"><span className="label">用途</span>
-            <select className="select" value={filters.purpose} onChange={event => setFilters(current => ({ ...current, purpose: event.target.value }))}>
-              <option value="">全部用途</option>
-              <option value="personal">个人</option>
-              <option value="project">项目</option>
-              <option value="application">应用</option>
-            </select>
+            <Select value={filters.purpose} onChange={value => setFilters(current => ({ ...current, purpose: value }))} options={[
+              { value: '', label: '全部用途' },
+              { value: 'personal', label: '个人' },
+              { value: 'project', label: '项目' },
+              { value: 'application', label: '应用' },
+            ]} />
           </label>
           <label className="field span-4"><span className="label">结果</span>
-            <select className="select" value={filters.result} onChange={event => setFilters(current => ({ ...current, result: event.target.value }))}>
-              {RESULT_OPTIONS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-            </select>
+            <Select value={filters.result} onChange={value => setFilters(current => ({ ...current, result: value }))}
+              options={RESULT_OPTIONS.map(([value, label]) => ({ value, label }))} />
           </label>
           {!isReview && <label className="field span-4"><span className="label">计费状态</span>
-            <select className="select" value={filters.billable} onChange={event => setFilters(current => ({ ...current, billable: event.target.value }))}>
-              <option value="">全部状态</option>
-              <option value="confirmed">已结算</option>
-              <option value="pending_review">待核对</option>
-              <option value="not_billable">不计费</option>
-            </select>
+            <Select value={filters.billable} onChange={value => setFilters(current => ({ ...current, billable: value }))} options={[
+              { value: '', label: '全部状态' },
+              { value: 'confirmed', label: '已结算' },
+              { value: 'pending_review', label: '待核对' },
+              { value: 'not_billable', label: '不计费' },
+            ]} />
           </label>}
         </div>
 
@@ -234,28 +234,28 @@ export function CallsPage({ data, space, page, onNavigate, onToast, onRefresh, i
           <summary>更多筛选{advancedCount ? ` · 已选 ${advancedCount} 项` : ''}</summary>
           <div className="filters" style={{ padding: 0 }}>
             <label className="field span-4"><span className="label">项目</span>
-              <select className="select" value={filters.projectId} onChange={event => setFilters(c => ({ ...c, projectId: event.target.value }))}>
-                <option value="">全部项目</option>
-                {data.projects.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}
-              </select>
+              <Select value={filters.projectId} onChange={value => setFilters(c => ({ ...c, projectId: value }))} options={[
+                { value: '', label: '全部项目' },
+                ...data.projects.map(project => ({ value: project.id, label: project.name })),
+              ]} />
             </label>
             <label className="field span-4"><span className="label">组织</span>
-              <select className="select" value={filters.organizationId} onChange={event => setFilters(c => ({ ...c, organizationId: event.target.value }))}>
-                <option value="">全部组织</option>
-                {data.organizations.map(org => <option key={org.id} value={org.id}>{org.name}</option>)}
-              </select>
+              <Select value={filters.organizationId} onChange={value => setFilters(c => ({ ...c, organizationId: value }))} options={[
+                { value: '', label: '全部组织' },
+                ...data.organizations.map(org => ({ value: org.id, label: org.name })),
+              ]} />
             </label>
             <label className="field span-4"><span className="label">模型服务</span>
-              <select className="select" value={filters.serviceId} onChange={event => setFilters(c => ({ ...c, serviceId: event.target.value }))}>
-                <option value="">全部服务</option>
-                {data.services.map(service => <option key={service.id} value={service.id}>{service.name}</option>)}
-              </select>
+              <Select value={filters.serviceId} onChange={value => setFilters(c => ({ ...c, serviceId: value }))} options={[
+                { value: '', label: '全部服务' },
+                ...data.services.map(service => ({ value: service.id, label: service.name })),
+              ]} />
             </label>
             <label className="field span-4"><span className="label">模型池</span>
-              <select className="select" value={filters.poolId} onChange={event => setFilters(c => ({ ...c, poolId: event.target.value }))}>
-                <option value="">全部模型池</option>
-                {data.pools.map(pool => <option key={pool.id} value={pool.id}>{pool.name}</option>)}
-              </select>
+              <Select value={filters.poolId} onChange={value => setFilters(c => ({ ...c, poolId: value }))} options={[
+                { value: '', label: '全部模型池' },
+                ...data.pools.map(pool => ({ value: pool.id, label: pool.name })),
+              ]} />
             </label>
           </div>
         </details>}

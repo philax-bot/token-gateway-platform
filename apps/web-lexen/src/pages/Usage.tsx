@@ -4,6 +4,7 @@ import { usageAnalytics } from '../api';
 import { DateField } from '../date-field';
 import { AreaNav, EmptyState, PageHead, ShareBar, StatStrip } from '../ui';
 import { Icon } from '../icons';
+import { Select } from '../select';
 import { areaOf, pageBadges, type Space } from '../nav';
 import { compactNumber, date, integer, money, todayStamp } from '../format';
 
@@ -84,17 +85,22 @@ function useUsage(data: PlatformSnapshot) {
     <label className="field"><span className="label">结束</span>
       <DateField id="usage-to" value={to} onChange={v => { setTo(v); setPresetDays(null); }} compact /></label>
     <label className="field"><span className="label">组织</span>
-      <select className="select" value={organizationId} onChange={event => setOrganizationId(event.target.value)}>
-        <option value="">全部组织</option>{data.organizations.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-      </select></label>
+      <Select value={organizationId} onChange={setOrganizationId} options={[
+        { value: '', label: '全部组织' },
+        ...data.organizations.map(item => ({ value: item.id, label: item.name })),
+      ]} /></label>
     <label className="field"><span className="label">模型</span>
-      <select className="select" value={modelId} onChange={event => setModelId(event.target.value)}>
-        <option value="">全部模型</option>{data.definitions.map(model => <option key={model.id} value={model.modelId}>{model.name}</option>)}
-      </select></label>
+      <Select value={modelId} onChange={setModelId} options={[
+        { value: '', label: '全部模型' },
+        ...data.definitions.map(model => ({ value: model.modelId, label: model.name })),
+      ]} /></label>
     <label className="field"><span className="label">用途</span>
-      <select className="select" value={purpose} onChange={event => setPurpose(event.target.value)}>
-        <option value="">全部用途</option><option value="personal">个人</option><option value="project">项目</option><option value="application">应用</option>
-      </select></label>
+      <Select value={purpose} onChange={setPurpose} options={[
+        { value: '', label: '全部用途' },
+        { value: 'personal', label: '个人' },
+        { value: 'project', label: '项目' },
+        { value: 'application', label: '应用' },
+      ]} /></label>
     <div className="filter-bar-foot">
       <span>{filterCount ? `已设置 ${filterCount} 项筛选条件` : '默认最近 30 天全部调用'}</span>
       <span className="grow" />

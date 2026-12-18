@@ -6,6 +6,7 @@ import { PersonField } from '../person-picker';
 import { useCommands } from '../commands';
 import { AreaNav, EmptyState, Modal, PageHead, Pill, StatStrip } from '../ui';
 import { Icon } from '../icons';
+import { Select } from '../select';
 import { areaOf, pageBadges, type Space } from '../nav';
 import { date, integer, money, todayStamp } from '../format';
 
@@ -295,14 +296,16 @@ export function ProjectsPage({ data, page, space, onNavigate, onRefresh, onToast
         <label className="field grow"><span className="label">搜索</span>
           <input className="input" value={query} placeholder="名称、说明或项目经理" onChange={e => setQuery(e.target.value)} /></label>
         <label className="field"><span className="label">状态</span>
-          <select className="select" value={status} onChange={e => setStatus(e.target.value)}>
-            <option value="">全部状态</option>
-            {Object.entries(projectStatus).map(([v, label]) => <option key={v} value={v}>{label}</option>)}
-          </select></label>
+          <Select value={status} onChange={setStatus} options={[
+            { value: '', label: '全部状态' },
+            ...Object.entries(projectStatus).map(([v, label]) => ({ value: v, label })),
+          ]} /></label>
         <label className="field"><span className="label">我的角色</span>
-          <select className="select" value={scope} onChange={e => setScope(e.target.value)}>
-            <option value="">全部项目</option><option value="managed">我负责的</option><option value="joined">我参与的</option>
-          </select></label>
+          <Select value={scope} onChange={setScope} options={[
+            { value: '', label: '全部项目' },
+            { value: 'managed', label: '我负责的' },
+            { value: 'joined', label: '我参与的' },
+          ]} /></label>
       </div>
       <div className="card-body tight">
         {rows.length ? <div className="table-scroll"><table>

@@ -10,6 +10,8 @@ import { date, money } from '../format';
 
 const DRAFT_KEY = 'signal-atlas.lexen.onboarding-draft';
 
+export interface OnboardingRequest { planId: string; token: string }
+
 interface SavedDraft { step: number; people: string[]; planId: string }
 
 function loadDraft(): SavedDraft | null {
@@ -17,8 +19,12 @@ function loadDraft(): SavedDraft | null {
     const raw = sessionStorage.getItem(DRAFT_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<SavedDraft>;
-    if (!Array.isArray(parsed.people) || !parsed.people.length) return null;
-    return { step: Number(parsed.step) || 1, people: parsed.people.map(String), planId: String(parsed.planId ?? '') };
+    const people = Array.isArray(parsed.people) ? parsed.people.map(String) : [];
+    const planId = String(parsed.planId ?? '');
+    if (!people.length && !planId) return null;
+    const rawStep = Number(parsed.step) || 1;
+    const step = rawStep === 3 && (!people.length || !planId) ? (people.length ? 2 : 1) : rawStep;
+    return { step, people, planId };
   } catch { return null; }
 }
 
@@ -31,9 +37,10 @@ function planModels(data: PlatformSnapshot, plan: Plan) {
     .filter((definition): definition is NonNullable<typeof definition> => !!definition && definition.active);
 }
 
-export function OnboardingPage({ data, page, space, onNavigate, onRefresh, onToast }: {
+export function OnboardingPage({ data, page, space, onNavigate, onRefresh, onToast, request, onConsume }: {
   data: PlatformSnapshot; page: string; space: Space;
   onNavigate: (page: string) => void; onRefresh: () => Promise<boolean>; onToast: (message: string) => void;
+  request?: OnboardingRequest; onConsume?: () => void;
 }) {
   const area = areaOf(page, space);
   const badges = pageBadges(data);
@@ -42,22 +49,42 @@ export function OnboardingPage({ data, page, space, onNavigate, onRefresh, onToa
   const [step, setStep] = useState(initialDraft?.step ?? 1);
   const [people, setPeople] = useState<string[]>(initialDraft?.people ?? []);
   const [planId, setPlanId] = useState(initialDraft?.planId ?? '');
-  const [restored, setRestored] = useState(Boolean(initialDraft));
+  const [restored, setRestored] = useState(Boolean(initialDraft && initialDraft.people.length > 0 && !request));
   const [receipt, setReceipt] = useState<Distribution | null>(null);
   const [newPlanDraft, setNewPlanDraft] = useState<FormValues | null>(null);
 
   const plans = data.plans.filter(plan => plan.active);
   const plan = plans.find(item => item.id === planId);
   const models = plan ? planModels(data, plan) : [];
+  const planReady = Boolean(plan && models.length > 0);
+  const peopleReady = people.length > 0;
+  const activeStep = step === 3 && (!peopleReady || !planReady) ? (peopleReady ? 2 : 1) : step;
   const memberName = (id: string) => data.members.find(member => member.id === id)?.name ?? id;
   const poolName = (id: string) => data.pools.find(pool => pool.id === id)?.name ?? '模型池已不存在';
 
   useEffect(() => {
+    if (!request) return;
+    const target = data.plans.find(item => item.id === request.planId && item.active);
+    if (target && planModels(data, target).length > 0) {
+      setPlanId(target.id);
+      setStep(1);
+      setReceipt(null);
+      setRestored(false);
+      if (people.length > 0) {
+        onToast(`已切换为方案「${target.name}」，保留已选的 ${people.length} 人。`);
+      }
+    } else {
+      onToast('该方案当前不可用，请重新选择可用方案。');
+    }
+    onConsume?.();
+  }, [request?.token]);
+
+  useEffect(() => {
     try {
-      if (people.length || planId) sessionStorage.setItem(DRAFT_KEY, JSON.stringify({ step, people, planId }));
+      if (people.length || planId) sessionStorage.setItem(DRAFT_KEY, JSON.stringify({ step: activeStep, people, planId }));
       else sessionStorage.removeItem(DRAFT_KEY);
     } catch { /* ignore storage restrictions */ }
-  }, [step, people, planId]);
+  }, [activeStep, people, planId]);
 
   function resetDraft() {
     setPeople([]);
@@ -111,17 +138,32 @@ export function OnboardingPage({ data, page, space, onNavigate, onRefresh, onToa
     </div>}
 
     <ol className="steps" aria-label="开通步骤">
-      {([[1, '选择人员'], [2, '选择方案'], [3, '确认开通']] as [number, string][]).map(([index, label]) =>
-        <li key={index} className={step === index ? 'is-current' : step > index ? 'is-done' : ''}>
-          <button type="button" onClick={() => { if (index < step) setStep(index); }} disabled={index > step}>
-            <span aria-hidden="true">{step > index ? '✓' : index}</span>{label}
+      {([
+        [1, '选择人员', peopleReady, true],
+        [2, '选择方案', planReady, activeStep > 2 || peopleReady || planReady],
+        [3, '确认开通', false, peopleReady && planReady],
+      ] as [number, string, boolean, boolean][]).map(([index, label, done, reachable]) => {
+        const current = activeStep === index;
+        return <li key={index} className={current ? 'is-current' : done ? 'is-done' : ''}>
+          <button type="button" aria-current={current ? 'step' : undefined}
+            onClick={() => { if (reachable && !current) setStep(index); }}
+            disabled={!reachable && !current}>
+            <span aria-hidden="true">{!current && done ? '✓' : index}</span>{label}
           </button>
-        </li>)}
+        </li>;
+      })}
     </ol>
 
-    {step === 1 && <section className="card">
+    {activeStep === 1 && <section className="card">
       <div className="card-head"><h2>选择人员</h2><span className="card-sub">只显示当前账号可开通的范围；停用、到期或已有有效方案权益的人员会在确认时列出跳过原因。</span></div>
       <div className="card-body">
+        {plan && planReady && <div className="notice is-info">
+          <b>已选方案</b>
+          <span className="grow">
+            {plan.name}（{poolName(plan.range.poolId)} · {plan.cadence === 'monthly' ? '每月' : '一次性'} {money(plan.amount)} · {models.length} 个可用模型）
+          </span>
+          <button type="button" className="link-btn" onClick={() => setStep(2)}>更换方案</button>
+        </div>}
         <div className="field">
           <span className="label">开通对象<span className="req" aria-hidden="true">*</span></span>
           <PersonField id="onboarding-people" scope="onboarding" multiple value={people} onChange={setPeople} placeholder="选择一名或多名人员" />
@@ -136,12 +178,14 @@ export function OnboardingPage({ data, page, space, onNavigate, onRefresh, onToa
         </div>}
         <div className="row" style={{ marginTop: 14 }}>
           <span className="grow" />
-          <button type="button" className="btn btn-primary" disabled={!people.length} onClick={() => setStep(2)}>下一步：选择方案</button>
+          <button type="button" className="btn btn-primary" disabled={!people.length} onClick={() => setStep(planReady ? 3 : 2)}>
+            {planReady ? '下一步：确认开通' : '下一步：选择方案'}
+          </button>
         </div>
       </div>
     </section>}
 
-    {step === 2 && <section className="card">
+    {activeStep === 2 && <section className="card">
       <div className="card-head">
         <h2>选择方案</h2>
         <span className="card-sub">方案决定模型池、每人额度、发放周期与权益有效期。</span>
@@ -171,14 +215,16 @@ export function OnboardingPage({ data, page, space, onNavigate, onRefresh, onToa
           方案在「开通方案」中创建并启用，保存方案不会发放额度。
         </EmptyState>}
         <div className="row" style={{ marginTop: 14 }}>
-          <button type="button" className="btn" onClick={() => setStep(1)}>上一步</button>
+          <button type="button" className="btn" onClick={() => setStep(1)}>{peopleReady ? '上一步' : '返回选择人员'}</button>
           <span className="grow" />
-          <button type="button" className="btn btn-primary" disabled={!plan || !models.length} onClick={() => setStep(3)}>下一步：确认</button>
+          <button type="button" className="btn btn-primary" disabled={!planReady} onClick={() => setStep(peopleReady ? 3 : 1)}>
+            {peopleReady ? '下一步：确认' : '下一步：选择人员'}
+          </button>
         </div>
       </div>
     </section>}
 
-    {step === 3 && plan && <section className="card">
+    {activeStep === 3 && plan && <section className="card">
       <div className="card-head"><h2>确认开通</h2><span className="card-sub">确认后会逐人执行；停用、到期或已有权益的人员会被跳过并写明原因。</span></div>
       <div className="card-body">
         <div className="confirm-grid">
@@ -192,7 +238,8 @@ export function OnboardingPage({ data, page, space, onNavigate, onRefresh, onToa
           <div><span>可用模型</span><b>{models.map(model => model.name).join('、') || '无'}</b></div>
         </div>
         <div className="row" style={{ marginTop: 16 }}>
-          <button type="button" className="btn" onClick={() => setStep(2)}>上一步</button>
+          <button type="button" className="btn" onClick={() => setStep(1)}>修改人员</button>
+          <button type="button" className="btn" onClick={() => setStep(2)}>更换方案</button>
           <span className="grow" />
           <button type="button" className="btn btn-primary" onClick={() => void submit()}>确认开通 {people.length} 人</button>
         </div>
@@ -225,7 +272,7 @@ export function OnboardingPage({ data, page, space, onNavigate, onRefresh, onToa
       </div>
     </section>}
 
-    {step < 3 && <p className="secondary">开通只授予模型与额度，不创建密钥；首次使用请到「密钥与接入」或直接在线使用。</p>}
+    {activeStep < 3 && <p className="secondary">开通只授予模型与额度，不创建密钥；首次使用请到「密钥与接入」或直接在线使用。</p>}
   </div>;
 
   return <>{area && area.pages.length > 1
