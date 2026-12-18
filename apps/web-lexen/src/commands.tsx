@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import {
   MODEL_KINDS, ROUTING_STRATEGIES, modelProviders,
-  type GuardrailPolicy, type PlatformCommand, type PlatformSnapshot,
+  type EntitlementMigrationPreview, type GuardrailPolicy, type PlatformCommand, type PlatformSnapshot,
 } from '@ai-gateway/contracts';
 import { executeCommand, previewCommand, type Preview } from './api';
 import { date, dateTime, integer, money } from './format';
@@ -45,20 +45,21 @@ export function useCommands({ data, refresh, notify }: {
 
   async function confirm() {
     if (!pending) return;
+    const current = pending;
     setBusy(true);
     try {
-      const result = await executeCommand({ ...pending.command, previewToken: pending.preview.previewToken });
+      const result = await executeCommand({ ...current.command, previewToken: current.preview.previewToken });
       await refresh();
-      pending.resolve({ executed: true, result: result.result });
       setPending(null);
-      if (pending.success) notify(pending.success);
+      setBusy(false);
+      current.resolve({ executed: true, result: result.result });
+      if (current.success) notify(current.success);
     } catch (cause) {
-      pending.reject(cause);
       setPending(null);
+      setBusy(false);
+      current.reject(cause);
       setError(cause instanceof Error ? cause.message : '操作失败');
       await refresh();
-    } finally {
-      setBusy(false);
     }
   }
 
@@ -68,6 +69,14 @@ export function useCommands({ data, refresh, notify }: {
   }
 
   const actionTitle = pending ? (COMMAND_TITLES[pending.command.type] ?? '确认变更影响') : '确认影响';
+  const migrationPreview = pending?.preview.impact.entitlementMigration as EntitlementMigrationPreview | undefined;
+  const migrationBlocked = migrationPreview
+    ? (migrationPreview.inapplicableCount > 0
+      ? '存在不适用权益，请返回调整名单后重新预览'
+      : migrationPreview.changedCount === 0
+        ? '所选权益均已是当前版本，无需执行迁移'
+        : '')
+    : '';
 
   const dialog = pending
     ? <Modal
@@ -78,10 +87,11 @@ export function useCommands({ data, refresh, notify }: {
       onClose={cancel}
       wide
       footer={<>
-        <span className="foot-note">返回修改会保留已填写草稿；确认后立即生效并写入审计。</span>
+        <span className="foot-note">{migrationBlocked || '返回修改会保留已填写草稿；确认后立即生效并写入审计。'}</span>
         <div className="foot-actions">
           <button type="button" className="btn" onClick={cancel} disabled={busy}>返回修改</button>
-          <button type="button" className={`btn ${pending.danger ? 'btn-danger' : 'btn-primary'}`} onClick={() => void confirm()} disabled={busy}>
+          <button type="button" className={`btn ${pending.danger ? 'btn-danger' : 'btn-primary'}`}
+            onClick={() => void confirm()} disabled={busy || Boolean(migrationBlocked)} title={migrationBlocked || undefined}>
             {busy ? '正在执行…' : pending.danger ? '确认执行此操作' : '确认执行'}
           </button>
         </div>
@@ -108,6 +118,7 @@ const COMMAND_TITLES: Record<string, string> = {
   'save.member': '保存成员信息',
   'save.organization': '保存组织架构',
   'save.plan': '保存开通方案',
+  'entitlements.migrate': '迁移存量权益版本',
   'distribution.execute': '为人员开通',
   'approval.decide': '审批处理',
   'approval.execute': '执行已批准事项',
@@ -701,10 +712,69 @@ export function ImpactView({ command, impact, data, danger }: {
     blocks.push(<div className="notice" key="resumeGrants">恢复未来周期发放：{list.map(e => `${memberName(data, e.memberId)} / ${e.planName}`).join('、')}。</div>);
   }
 
+  if (impact.entitlementMigration) {
+    const migration = impact.entitlementMigration as EntitlementMigrationPreview;
+    const hasRemovedModels = migration.rows.some(row => row.status === 'change' && row.modelsRemoved.length > 0);
+    const modelDiff = (added: string[], removed: string[]) => {
+      const parts = [
+        added.length ? `新增：${added.map(id => defName(data, id)).join('、')}` : '',
+        removed.length ? `移除：${removed.map(id => defName(data, id)).join('、')}` : '',
+      ].filter(Boolean);
+      return parts.length ? parts.join('；') : '无变化';
+    };
+    blocks.push(<StatStrip key="entitlementMigrationStats" inCard cells={[
+      { label: '本次迁移', value: `${integer(migration.changedCount)} 条`, tone: hasRemovedModels ? 'alert' : undefined },
+      { label: '已是最新（跳过）', value: `${integer(migration.skippedCount)} 条` },
+      { label: '不适用', value: `${integer(migration.inapplicableCount)} 条`, tone: migration.inapplicableCount > 0 ? 'danger' : undefined },
+      { label: '目标版本', value: `v${migration.planVersion}` },
+    ]} />);
+    if (migration.inapplicableCount > 0) {
+      blocks.push(<div className="notice is-danger" key="entitlementMigrationBlocked">
+        所选名单中有 {integer(migration.inapplicableCount)} 条权益不适用（跨方案、一次性/月度异周期、已到期或已吊销），无法直接执行。请点击「返回修改」调整名单后重新预览。
+      </div>);
+    } else if (hasRemovedModels) {
+      blocks.push(<div className="notice is-warn" key="entitlementMigrationWarn">
+        <b>模型范围将收缩</b> 部分存量权益将移除旧模型，确认后相关个人密钥无法再调用被移除模型；已准入请求继续按原路由与批次结算。本次不补发也不扣回已发余额。
+      </div>);
+    } else {
+      blocks.push(<div className="notice is-info" key="entitlementMigrationInfo">
+        <b>不补发额度</b> 不补差、不发新额度、不重复发本月额度。已发批次余额、到期日、来源与已发周期保持不变；月度后续周期按新快照发放，原个人密钥直接生效。
+      </div>);
+    }
+    blocks.push(<section className="detail-group" key="entitlementMigrationRows">
+      <div className="detail-head">逐人迁移明细（共 {integer(migration.rows.length)} 条）</div>
+      <div className="table-scroll"><table>
+        <thead><tr><th>成员</th><th>版本变化</th><th>模型范围变化</th><th>周期标准金额</th><th>使用保护</th><th>状态与影响</th></tr></thead>
+        <tbody>{migration.rows.map(row => {
+          const beforeLim = describeLimits(row.limitsBefore);
+          const afterLim = describeLimits(row.limitsAfter);
+          const tone = row.status === 'change' ? 'ok' : row.status === 'skip' ? 'neutral' : 'bad';
+          const label = row.status === 'change' ? '本次迁移' : row.status === 'skip' ? '跳过' : '不适用';
+          return <tr key={row.entitlementId}>
+            <td>{memberName(data, row.memberId)}</td>
+            <td className="mono">v{row.fromVersion} → <b>v{row.toVersion}</b></td>
+            <td>{modelDiff(row.modelsAdded, row.modelsRemoved)}</td>
+            <td className="mono">{row.amountBefore === row.amountAfter ? `${money(row.amountAfter)}（不变）` : `${money(row.amountBefore)} → ${money(row.amountAfter)}`}</td>
+            <td>{beforeLim === afterLim ? `不变（${afterLim}）` : `${beforeLim} → ${afterLim}`}</td>
+            <td>
+              <Pill tone={tone}>{label}</Pill>
+              <div className="cell-sub">{row.reason}</div>
+              {row.status === 'change' && row.affectedKeyIds.length > 0 && <div className="cell-sub">影响 {integer(row.affectedKeyIds.length)} 把个人密钥（原密钥继续有效）</div>}
+            </td>
+          </tr>;
+        })}</tbody>
+      </table></div>
+    </section>);
+    if (migration.reason) {
+      blocks.push(<div className="notice" key="entitlementMigrationReason"><b>迁移依据</b> {migration.reason}</div>);
+    }
+  }
+
   // 9. 通用「将要写入」可读卡片（当没有被专属卡片完全覆盖时，如 save.plan / save.member / save.definition / save.provider / save.service / save.pool / save.project / save.application）
   const hasDedicatedOnly = Boolean(
     impact.sharedCapacity || impact.retention || impact.retentionPolicy || Array.isArray(impact.keyChanges)
-    || Array.isArray(impact.members) || impact.projectClosing || command.type === 'key.issue'
+    || Array.isArray(impact.members) || impact.projectClosing || impact.entitlementMigration
+    || command.type === 'key.issue'
     || command.type === 'guardrail.update' || command.type === 'settings.update'
     || command.type === 'approval.close' || (command.type === 'approval.decide' && p.decision === 'reject')
   );
@@ -781,6 +851,9 @@ export function ImpactView({ command, impact, data, danger }: {
     const openCount = entries.filter(e => e.open).length;
     const routing = p.routing && typeof p.routing === 'object' ? describeRouting(p.routing) : '';
     return [routing, `开放 ${openCount} / ${entries.length} 条来源`].filter(Boolean).join(' · ');
+  })() : command.type === 'entitlements.migrate' && impact.entitlementMigration ? (() => {
+    const migration = impact.entitlementMigration as EntitlementMigrationPreview;
+    return [migration.planName, `v${migration.planVersion}`, migration.cadence === 'monthly' ? '每月发放' : '一次性发放'].join(' · ');
   })() : '';
 
   return <div className="impact">
