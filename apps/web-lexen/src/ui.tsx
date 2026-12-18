@@ -1,11 +1,19 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import {
+  MODEL_CAPABILITIES, MODEL_KINDS, type CapacityMetric, type ModelCapability, type ModelKind,
+} from '@ai-gateway/contracts';
 import { Icon, type IconName } from './icons';
-import { labelBillable, labelOutcome, outcomeTone, billableTone, type Tone } from './format';
+import { dateTime, integer, labelBillable, labelOutcome, outcomeTone, billableTone, type Tone } from './format';
 import { pageLabel, type AreaDef } from './nav';
 
-/* ---------- 全局 Escape 栈：保证嵌套弹窗 / 日历 / 多选只关最上层 ---------- */
+/* ---------- 全局 Escape 栈 & 活跃模态计数 ---------- */
 const escapeStack: Array<() => void> = [];
 let escapeBound = false;
+let openModalCount = 0;
+
+export function isModalOpen(): boolean {
+  return openModalCount > 0;
+}
 
 function handleGlobalEscape(event: KeyboardEvent) {
   if (event.key !== 'Escape' || !escapeStack.length) return;
@@ -50,7 +58,7 @@ export function BillablePill({ state }: { state: string }) {
   return <Pill tone={billableTone(state)}>{labelBillable(state)}</Pill>;
 }
 
-/* ---------- 占比条（契约 3.18：条形 + 格式化真实百分比文本） ---------- */
+/* ---------- 占比条（契约 3.18） ---------- */
 export function formatShare(ratio: number): string {
   if (!Number.isFinite(ratio) || ratio <= 0) return '0%';
   if (ratio >= 1) return '100%';
@@ -66,6 +74,114 @@ export function ShareBar({ ratio, tone }: { ratio: number; tone?: 'warn' | 'dang
     <span className="share-bar" aria-hidden="true"><i style={{ width: `${clamped * 100}%` }} /></span>
     <b className="mono">{formatShare(clamped)}</b>
   </span>;
+}
+
+/* ---------- 模型身份 / 类型标 / 能力标签（契约 3.21） ---------- */
+const KIND_MARK: Record<ModelKind, { char: string; cls: string }> = {
+  chat: { char: '聊', cls: 'is-chat' },
+  embeddings: { char: '向', cls: 'is-embed' },
+  rerank: { char: '排', cls: 'is-rerank' },
+  image: { char: '图', cls: 'is-image' },
+  asr: { char: '听', cls: 'is-asr' },
+  tts: { char: '合', cls: 'is-tts' },
+  video: { char: '视', cls: 'is-video' },
+};
+
+export function ModelMark({ kind = 'chat' }: { kind?: ModelKind }) {
+  const meta = KIND_MARK[kind] ?? KIND_MARK.chat;
+  return <span className={`model-mark ${meta.cls}`} title={MODEL_KINDS[kind] ?? kind} aria-label={MODEL_KINDS[kind] ?? kind}>
+    {meta.char}
+  </span>;
+}
+
+export function ModelIdentity({ kind = 'chat', name, modelId, copyable, onCopied }: {
+  kind?: ModelKind; name: string; modelId: string; copyable?: boolean; onCopied?: () => void;
+}) {
+  const [copied, setCopied] = useState(false);
+  function copy() {
+    navigator.clipboard?.writeText(modelId).then(() => {
+      setCopied(true);
+      onCopied?.();
+      window.setTimeout(() => setCopied(false), 1800);
+    }).catch(() => undefined);
+  }
+  return <div className="model-id-cell">
+    <ModelMark kind={kind} />
+    <div className="model-id-text">
+      <div className="cell-main">{name}</div>
+      <div className="cell-sub mono">
+        {modelId}
+        {copyable && <button type="button" className="link-btn model-copy-btn" onClick={copy}>{copied ? '已复制' : '复制'}</button>}
+      </div>
+    </div>
+  </div>;
+}
+
+export function ModelCapabilities({ capabilities, max }: { capabilities?: ModelCapability[]; max?: number }) {
+  if (!capabilities?.length) return <span className="muted">接入能力未维护</span>;
+  const shown = max ? capabilities.slice(0, max) : capabilities;
+  const extra = max && capabilities.length > max ? capabilities.length - max : 0;
+  return <div className="cap-tags">
+    {shown.map(cap => <span key={cap} className="tag">{MODEL_CAPABILITIES[cap] ?? cap}</span>)}
+    {extra > 0 && <span className="tag">+{extra}</span>}
+  </div>;
+}
+
+/* ---------- 供应商能力矩阵（契约 3.22） ---------- */
+export type CapabilityState = 'verified' | 'declared' | 'unsupported';
+
+export function CapabilityMatrix({ states }: { states: Record<ModelKind, CapabilityState> }) {
+  const entries = Object.entries(MODEL_KINDS) as [ModelKind, string][];
+  const label: Record<CapabilityState, string> = { verified: '已验证', declared: '已声明未验证', unsupported: '未支持' };
+  const tone: Record<CapabilityState, Tone> = { verified: 'ok', declared: 'warn', unsupported: 'neutral' };
+  return <div className="cap-matrix-wrap">
+    <div className="cap-matrix" role="list" aria-label="供应商支持类型矩阵">
+      {entries.map(([kind, name]) => {
+        const state = states[kind] ?? 'unsupported';
+        return <div key={kind} className={`cap-matrix-cell is-${state}`} role="listitem">
+          <div className="cap-matrix-head">
+            <ModelMark kind={kind} />
+            <span>{name}</span>
+          </div>
+          <Pill tone={tone[state]}>{label[state]}</Pill>
+        </div>;
+      })}
+    </div>
+    <p className="secondary cap-matrix-legend">「已验证」表示该供应商下至少有一个启用且验证通过的模型服务覆盖此类型；「已声明未验证」表示供应商声明支持但尚无已验证服务。</p>
+  </div>;
+}
+
+/* ---------- 实时容量仪表（契约 3.24） ---------- */
+export function CapacityMeter({ rpm, tpm, concurrency, collectedAt, error }: {
+  rpm?: CapacityMetric; tpm?: CapacityMetric; concurrency?: CapacityMetric; collectedAt?: string; error?: string;
+}) {
+  if (error) return <div className="notice is-warn" role="status">实时容量暂不可用：{error}</div>;
+  if (!rpm && !tpm && !concurrency) return <p className="secondary">当前暂无实时容量采集数据。</p>;
+  const rows: { label: string; metric?: CapacityMetric; unit: string }[] = [
+    { label: 'RPM（每分钟请求）', metric: rpm, unit: '次/分' },
+    { label: 'TPM（每分钟 Token）', metric: tpm, unit: 'Token/分' },
+    { label: '并发请求', metric: concurrency, unit: '并发' },
+  ];
+  return <div className="cap-meter">
+    <div className="cap-meter-grid">
+      {rows.map(({ label, metric, unit }) => {
+        const limit = metric?.limit ?? null;
+        const used = metric?.used ?? 0;
+        const ratio = limit && limit > 0 ? used / limit : 0;
+        const tone = ratio >= 1 ? 'danger' : ratio >= 0.8 ? 'warn' : undefined;
+        return <div key={label} className="cap-meter-item">
+          <div className="cap-meter-head">
+            <span>{label}</span>
+            <span className="mono">{limit !== null ? `${integer(used)} / ${integer(limit)} ${unit}` : `${integer(used)} ${unit}（未设上限）`}</span>
+          </div>
+          {limit !== null
+            ? <ShareBar ratio={ratio} tone={tone} />
+            : <span className="muted">不限额</span>}
+        </div>;
+      })}
+    </div>
+    {collectedAt && <div className="cell-sub mono">采样时间：{dateTime(collectedAt)}</div>}
+  </div>;
 }
 
 /* ---------- 字段 / 密码 ---------- */
@@ -98,11 +214,12 @@ export function PasswordInput({ id, value, onChange, autoComplete, required, min
 }
 
 /* ---------- 页头 ---------- */
-export function PageHead({ icon, title, sub, actions }: {
+export function PageHead({ icon, title, sub, meta, actions }: {
   icon: IconName; title: string; sub?: string; meta?: ReactNode; actions?: ReactNode;
 }) {
   return <header className="page-head">
     <div className="page-head-main">
+      {meta && <div className="page-meta">{meta}</div>}
       <div className="page-title-row">
         <span className="page-mark" aria-hidden="true"><Icon name={icon} size={21} /></span>
         <h1>{title}</h1>
@@ -113,7 +230,7 @@ export function PageHead({ icon, title, sub, actions }: {
   </header>;
 }
 
-/* ---------- 区域子导航（顶部横向标签条，释放左侧宽度） ---------- */
+/* ---------- 区域子导航 ---------- */
 export function AreaNav({ area, page, badges, onNavigate }: {
   area: AreaDef; page: string; badges: Record<string, number>; onNavigate: (page: string) => void;
 }) {
@@ -130,11 +247,13 @@ export function AreaNav({ area, page, badges, onNavigate }: {
 }
 
 /* ---------- 统计条 ---------- */
-export interface StatCell { label: string; value: ReactNode; note?: string; tone?: 'alert' | 'danger'; isText?: boolean }
+export interface StatCell { label: string; value: ReactNode; note?: string; tone?: 'alert' | 'danger'; isText?: boolean; onClick?: () => void }
 
 export function StatStrip({ cells, inCard }: { cells: StatCell[]; inCard?: boolean }) {
   return <div className={`stats ${inCard ? 'in-card' : ''} ${cells.length === 5 ? 'is-5' : cells.length === 3 ? 'is-3' : ''}`}>
-    {cells.map(cell => <div key={cell.label} className={`stat ${cell.tone ? `is-${cell.tone}` : ''} ${cell.isText ? 'is-text' : ''}`}>
+    {cells.map(cell => <div key={cell.label} className={`stat ${cell.tone ? `is-${cell.tone}` : ''} ${cell.isText ? 'is-text' : ''} ${cell.onClick ? 'is-clickable' : ''}`}
+      onClick={cell.onClick} role={cell.onClick ? 'button' : undefined} tabIndex={cell.onClick ? 0 : undefined}
+      onKeyDown={cell.onClick ? e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); cell.onClick!(); } } : undefined}>
       <span className="stat-label"><i aria-hidden="true" />{cell.label}</span>
       <div className="stat-value">{cell.value}</div>
       {cell.note && <div className="stat-note">{cell.note}</div>}
@@ -168,12 +287,14 @@ export function Modal({ title, subtitle, icon, mark, tone = 'default', onClose, 
   useEscapeLayer(true, onClose);
 
   useLayoutEffect(() => {
+    openModalCount += 1;
     previousFocus.current = document.activeElement as HTMLElement | null;
     closeRef.current?.focus();
     const overflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     return () => {
-      document.body.style.overflow = overflow;
+      openModalCount = Math.max(0, openModalCount - 1);
+      if (openModalCount === 0) document.body.style.overflow = overflow;
       if (previousFocus.current?.isConnected) previousFocus.current.focus({ preventScroll: true });
     };
   }, []);

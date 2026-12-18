@@ -1,15 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  hasPermission, MODEL_KINDS, modelProviders, OFFICIAL_MODEL_PRESETS, OFFICIAL_MODEL_REFERENCE_PRICES,
-  officialModelPresetId, summarizeVerification,
-  type Member, type ModelDefinition, type ModelService, type PlatformSnapshot, type VerificationRun,
+  hasPermission, METER_UNITS, MODEL_KINDS, modelProviders, OFFICIAL_MODEL_PRESETS,
+  OFFICIAL_MODEL_REFERENCE_PRICES, officialModelPresetId, summarizeVerification,
+  type Member, type ModelDefinition, type ModelKind, type ModelService, type PlatformSnapshot,
+  type UsageLimits, type VerificationRun,
 } from '@ai-gateway/contracts';
 import { serviceVerifications, verifyService } from '../api';
 import { EditorDialog, type FieldSpec, type FormValues } from '../editor';
 import { useCommands } from '../commands';
 import { AreaNav, EmptyState, Modal, PageHead, Pill, StatStrip } from '../ui';
 import { areaOf, pageBadges, type Space } from '../nav';
+import { useNav } from '../nav-context';
 import { dateTime, integer, money } from '../format';
+import { limitFields, limitInitial, readLimits } from '../limit-fields';
+import { ModelAcceptanceModal } from '../diagnostics';
 import { ProviderPickerModal } from '../provider-picker';
 import { ProviderMark } from '../provider-mark';
 import { ModelDiscovery, type CatalogItem } from '../ModelDiscovery';
@@ -17,16 +21,36 @@ import {
   COMPATIBLE_PROVIDER_ID, defaultUpstreamModel, eligibleModelsForProvider, referencePriceInYuan,
   type ServiceOnboardingRequest,
 } from '../provider-onboarding';
-
 import { ServicePricing, defaultUnitForKind, incomplete } from '../ServicePricing';
 import { readTimePricing, timePricingInitial, timePricingProblem } from '../time-pricing';
 import '../styles/service-editor.css';
+
+const NON_CHAT_KINDS: ModelKind[] = ['embeddings', 'rerank', 'image', 'asr', 'tts', 'video'];
+const PROTOCOL_NAMES: Record<string, string> = { chat: 'Chat', responses: 'Responses', messages: 'Messages' };
+const SUPPORT_LABELS: Record<string, string> = { supported: '原生支持', unsupported: '需网关转译', unknown: '未知' };
+
+function readMappingLimits(values: FormValues, id: string): UsageLimits {
+  const mode = String(values[`mapLimitMode:${id}`] ?? 'none') as UsageLimits['mode'];
+  if (mode !== 'custom') return { mode };
+  const num = (key: string) => {
+    const raw = String(values[`${key}:${id}`] ?? '').trim();
+    return raw === '' ? undefined : Number(raw);
+  };
+  return {
+    mode: 'custom',
+    rpm: num('mapLimitRpm'),
+    tpm: num('mapLimitTpm'),
+    concurrency: num('mapLimitConcurrency'),
+    maxOutputTokens: num('mapLimitMaxOut'),
+  };
+}
 
 export function ModelsPage({ data, page, space, onNavigate, onRefresh, onToast, onboardingRequest, onConsumeOnboarding }: {
   data: PlatformSnapshot; page: string; space: Space;
   onNavigate: (page: string) => void; onRefresh: () => Promise<boolean>; onToast: (message: string) => void;
   onboardingRequest?: ServiceOnboardingRequest; onConsumeOnboarding?: () => void;
 }) {
+  const nav = useNav();
   const area = areaOf(page, space);
   const badges = pageBadges(data);
   const actor = data.actor as Member;
@@ -34,12 +58,23 @@ export function ModelsPage({ data, page, space, onNavigate, onRefresh, onToast, 
   const canWrite = hasPermission(actor, 'models.write');
   const canVerify = hasPermission(actor, 'verification.run');
   const canPrice = hasPermission(actor, 'pricing.write');
+  const canCost = hasPermission(actor, 'costs.read');
   const canWriteCred = hasPermission(actor, 'credentials.write');
   const { run, dialog, previewing, serviceReview } = useCommands({ data, refresh: onRefresh, notify: onToast });
 
   const [checkingId, setCheckingId] = useState<string | null>(null);
-  const [verifyNotice, setVerifyNotice] = useState<{ tone: 'ok' | 'warn' | 'bad'; text: string } | null>(null);
-  const [historyModal, setHistoryModal] = useState<{ name: string; runs: VerificationRun[] } | null>(null);
+  const [verifyNotice, setVerifyNotice] = useState<{ tone: 'ok' | 'warn' | 'bad'; text: string; serviceId?: string } | null>(null);
+  const [postVerify, setPostVerify] = useState<{
+    service: ModelService;
+    busy: boolean;
+    tone?: 'ok' | 'warn' | 'bad';
+    message?: string;
+    run?: VerificationRun;
+  } | null>(null);
+  const [historyModal, setHistoryModal] = useState<{ serviceId: string; name: string; runs: VerificationRun[]; selectedRunId: string | null } | null>(null);
+  const [acceptanceService, setAcceptanceService] = useState<ModelService | null>(null);
+  const [highlightId, setHighlightId] = useState<string | null>(null);
+  const [staleNotice, setStaleNotice] = useState('');
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pendingDefinitionId, setPendingDefinitionId] = useState<string | undefined>(undefined);
   const [editing, setEditing] = useState<{ existing?: ModelService; pricesOnly?: boolean; draft: FormValues } | null>(null);
@@ -58,6 +93,20 @@ export function ModelsPage({ data, page, space, onNavigate, onRefresh, onToast, 
   const providerName = (id?: string | null) => providers.find(p => p.id === (id ?? COMPATIBLE_PROVIDER_ID))?.name ?? id ?? 'OpenAI 兼容服务';
   const modelName = (id: string) => data.definitions.find(m => m.id === id)?.name ?? id;
   const pricedCount = (s: ModelService) => s.mappings.filter(m => m.meter || [m.inputPrice, m.outputPrice, m.cachedInputPrice].every(p => p !== null)).length;
+
+  useEffect(() => {
+    if (!nav.targetId) return;
+    const hit = data.services.find(s => s.id === nav.targetId);
+    if (hit) {
+      setHighlightId(hit.id);
+      setStaleNotice('');
+      if (canWrite) openEditor(hit, false);
+    } else {
+      setStaleNotice(`未找到目标模型服务（${nav.targetId}），可能已删除或不再存在。`);
+    }
+    nav.clearTarget();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nav.targetId]);
 
   function buildServiceDraft(existing?: ModelService, initialProviderId?: string, initialDefinitionId?: string): FormValues {
     const providerId = existing
@@ -86,8 +135,16 @@ export function ModelsPage({ data, page, space, onNavigate, onRefresh, onToast, 
       definitionIds: defs,
       sharedCapacityId: existing?.sharedCapacityId ?? '',
       active: String(existing?.active ?? true),
+      protocolResponses: existing?.protocolPaths?.responses ?? '',
+      protocolMessages: existing?.protocolPaths?.messages ?? '',
+      videoCancelPath: existing?.videoCancellation?.path ?? '',
+      videoCancelMethod: existing?.videoCancellation?.method ?? 'POST',
       $pricingTrial: '',
+      ...limitInitial('service', existing?.limits, 'none'),
     };
+    for (const kind of NON_CHAT_KINDS) {
+      draft[`modalityPath:${kind}`] = existing?.modalityPaths?.[kind] ?? '';
+    }
     for (const def of data.definitions) {
       const m = existing?.mappings.find(item => item.definitionId === def.id);
       const kind = def.kind ?? 'chat';
@@ -103,6 +160,11 @@ export function ModelsPage({ data, page, space, onNavigate, onRefresh, onToast, 
       draft[`meterCost:${def.id}`] = m?.meter?.costPrice?.toString() ?? '';
       draft[`meterEst:${def.id}`] = m?.meter?.estimatedUnits?.toString() ?? '1';
       draft[`meterMax:${def.id}`] = m?.meter?.maxUnits?.toString() ?? '1000';
+      draft[`mapLimitMode:${def.id}`] = m?.limits?.mode ?? 'none';
+      draft[`mapLimitRpm:${def.id}`] = m?.limits?.rpm?.toString() ?? '';
+      draft[`mapLimitTpm:${def.id}`] = m?.limits?.tpm?.toString() ?? '';
+      draft[`mapLimitConcurrency:${def.id}`] = m?.limits?.concurrency?.toString() ?? '';
+      draft[`mapLimitMaxOut:${def.id}`] = m?.limits?.maxOutputTokens?.toString() ?? '';
       Object.assign(draft, timePricingInitial(def.id, m?.timePricing));
     }
     return draft;
@@ -135,28 +197,45 @@ export function ModelsPage({ data, page, space, onNavigate, onRefresh, onToast, 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [onboardingRequest?.token]);
 
-  async function doVerify(service: ModelService) {
-    setCheckingId(service.id); setVerifyNotice(null);
+  async function doVerify(service: ModelService, interactive = false) {
+    setCheckingId(service.id);
+    if (!interactive) setVerifyNotice(null);
+    if (interactive) setPostVerify({ service, busy: true });
     try {
-      const result = await verifyService(service.id);
+      const result = await verifyService(service.id, service.configVersion);
       await onRefresh();
       const summary = summarizeVerification(result.verificationRun);
-      if (result.verification === 'passed') {
-        setVerifyNotice({ tone: 'ok', text: `${service.name} 验证通过（通过 ${summary.passed} / 失败 ${summary.failed}）。价格完整后可前往「模型池」开放。` });
+      if (result.verificationApplied === false) {
+        const msg = `${service.name} 验证期间配置已变更（v${service.configVersion}），本次结果未覆盖当前配置，请基于最新配置重新验证。`;
+        if (interactive) setPostVerify({ service, busy: false, tone: 'warn', message: msg, run: result.verificationRun });
+        else setVerifyNotice({ tone: 'warn', text: msg, serviceId: service.id });
+      } else if (result.verification === 'passed') {
+        const msg = `${service.name} 验证通过（通过 ${summary.passed} / 失败 ${summary.failed}）。价格完整后可前往「模型池」开放。`;
+        if (interactive) setPostVerify({ service, busy: false, tone: 'ok', message: msg, run: result.verificationRun });
+        else setVerifyNotice({ tone: 'ok', text: msg, serviceId: service.id });
       } else {
-        setVerifyNotice({ tone: 'bad', text: `${service.name} 验证未通过：${result.verificationMessage || '请检查地址、凭据与上游模型标识。'}` });
+        const msg = `${service.name} 验证未通过：${result.verificationMessage || '请检查地址、凭据与上游模型标识。'}`;
+        if (interactive) setPostVerify({ service, busy: false, tone: 'bad', message: msg, run: result.verificationRun });
+        else setVerifyNotice({ tone: 'bad', text: msg, serviceId: service.id });
       }
     } catch (cause) {
-      setVerifyNotice({ tone: 'bad', text: cause instanceof Error ? cause.message : '连接验证失败' });
+      const msg = cause instanceof Error ? cause.message : '连接验证失败';
+      if (interactive) setPostVerify({ service, busy: false, tone: 'bad', message: msg });
+      else setVerifyNotice({ tone: 'bad', text: msg, serviceId: service.id });
     } finally {
       setCheckingId(null);
     }
   }
 
-  async function openHistory(service: ModelService) {
+  async function openHistory(service: ModelService, focusRunId?: string) {
     try {
       const res = await serviceVerifications(service.id);
-      setHistoryModal({ name: service.name, runs: res.items });
+      setHistoryModal({
+        serviceId: service.id,
+        name: service.name,
+        runs: res.items,
+        selectedRunId: focusRunId ?? res.items[0]?.id ?? null,
+      });
     } catch (cause) {
       onToast(cause instanceof Error ? cause.message : '验证记录读取失败');
     }
@@ -243,6 +322,11 @@ export function ModelsPage({ data, page, space, onNavigate, onRefresh, onToast, 
             [`meterCost:${created.id}`]: '',
             [`meterEst:${created.id}`]: '1',
             [`meterMax:${created.id}`]: '1000',
+            [`mapLimitMode:${created.id}`]: 'none',
+            [`mapLimitRpm:${created.id}`]: '',
+            [`mapLimitTpm:${created.id}`]: '',
+            [`mapLimitConcurrency:${created.id}`]: '',
+            [`mapLimitMaxOut:${created.id}`]: '',
             ...timePricingInitial(created.id),
           },
         });
@@ -304,6 +388,11 @@ export function ModelsPage({ data, page, space, onNavigate, onRefresh, onToast, 
             draftPatch[`meterCost:${created.id}`] = '';
             draftPatch[`meterEst:${created.id}`] = '1';
             draftPatch[`meterMax:${created.id}`] = '1000';
+            draftPatch[`mapLimitMode:${created.id}`] = 'none';
+            draftPatch[`mapLimitRpm:${created.id}`] = '';
+            draftPatch[`mapLimitTpm:${created.id}`] = '';
+            draftPatch[`mapLimitConcurrency:${created.id}`] = '';
+            draftPatch[`mapLimitMaxOut:${created.id}`] = '';
             Object.assign(draftPatch, timePricingInitial(created.id));
           }
         }
@@ -362,12 +451,19 @@ export function ModelsPage({ data, page, space, onNavigate, onRefresh, onToast, 
     const existing = editing?.existing;
     const pricesOnly = editing?.pricesOnly;
     const currentProviderId = String(values.providerId || COMPATIBLE_PROVIDER_ID);
+    const currentProvider = providers.find(p => p.id === currentProviderId);
     const existingProviderId = existing?.providerId ?? COMPATIBLE_PROVIDER_ID;
     const retainedCredentialRef = currentProviderId === existingProviderId ? existing?.credentialRef ?? null : null;
     const scoped = (data.upstreamCredentials ?? []).find(item => item.serviceId && item.active && item.id === existing?.credentialId && item.providerId === currentProviderId);
     const reusableCredentials = (data.upstreamCredentials ?? []).filter(c =>
       !c.serviceId && c.providerId === currentProviderId && (c.active || c.id === existing?.credentialId),
     );
+    const registeredCaps = data.sharedCapacities ?? [];
+    const currentSharedId = String(values.sharedCapacityId ?? '').trim();
+    const unregisteredSharedOption = currentSharedId && !registeredCaps.some(c => c.id === currentSharedId)
+      ? [{ value: currentSharedId, label: `${currentSharedId}（未登记历史标识）` }]
+      : [];
+
     const list: FieldSpec[] = [];
     if (!pricesOnly) {
       list.push(
@@ -429,9 +525,55 @@ export function ModelsPage({ data, page, space, onNavigate, onRefresh, onToast, 
         },
         {
           key: 'sharedCapacityId', label: '绑定共享容量（可选）', type: 'select',
-          options: (data.sharedCapacities ?? []).map(c => ({ value: c.id, label: `${c.name} · ${c.id}${c.active ? '' : '（已停用）'}` })),
+          options: [
+            { value: '', label: '独立服务（不绑定共享容量）' },
+            ...unregisteredSharedOption,
+            ...registeredCaps.map(c => ({ value: c.id, label: `${c.name} · ${c.id}${c.active ? '' : '（已停用）'}` })),
+          ],
         },
         { key: 'active', label: '服务状态', type: 'choice', required: true, options: [{ value: 'true', label: '启用' }, { value: 'false', label: '停用' }] },
+
+        // 服务级容量与保护
+        ...limitFields('service', '服务级保护方式', { section: '服务级容量与限流保护' }),
+
+        // 高级协议与多模态相对路径覆盖
+        {
+          key: 'protocolResponses',
+          label: 'Responses 协议路径覆盖（可选）',
+          section: '高级接口路径覆盖（留空使用供应商默认路径）',
+          placeholder: '/v1/responses',
+          help: '以 / 开头的相对路径，例如 /v1/responses；留空按供应商默认规则拼接。',
+        },
+        {
+          key: 'protocolMessages',
+          label: 'Anthropic Messages 路径覆盖（可选）',
+          section: '高级接口路径覆盖（留空使用供应商默认路径）',
+          placeholder: '/anthropic/v1/messages',
+          help: '以 / 开头的相对路径，例如 /anthropic/v1/messages。',
+        },
+        ...NON_CHAT_KINDS.filter(k => !currentProvider || currentProvider.kinds.includes(k) || Boolean(values[`modalityPath:${k}`])).map((k): FieldSpec => ({
+          key: `modalityPath:${k}`,
+          label: `${MODEL_KINDS[k]}路径覆盖（可选）`,
+          section: '高级接口路径覆盖（留空使用供应商默认路径）',
+          placeholder: `/v1/${k}`,
+        })),
+        ...(!currentProvider || currentProvider.kinds.includes('video') || Boolean(values.videoCancelPath) ? [
+          {
+            key: 'videoCancelPath',
+            label: '视频任务取消路径（可选）',
+            section: '高级接口路径覆盖（留空使用供应商默认路径）',
+            placeholder: '/v1/videos/{id}/cancel',
+            help: '支持 {id} 占位符；留空则使用默认适配器取消行为。',
+          } as FieldSpec,
+          {
+            key: 'videoCancelMethod',
+            label: '视频取消 HTTP 方法',
+            section: '高级接口路径覆盖（留空使用供应商默认路径）',
+            type: 'select',
+            show: v => Boolean(String(v.videoCancelPath ?? '').trim()),
+            options: [{ value: 'POST', label: 'POST' }, { value: 'DELETE', label: 'DELETE' }],
+          } as FieldSpec,
+        ] : []),
       );
     }
 
@@ -448,7 +590,7 @@ export function ModelsPage({ data, page, space, onNavigate, onRefresh, onToast, 
     if (!pricesOnly) {
       const eligibleIds = new Set(eligibleModelsForProvider(data, providerId, existing).map(d => d.id));
       if (defIds.some(id => !eligibleIds.has(id))) {
-        throw new Error('模型已停用或类型不兼容，请重新选择。');
+        throw new Error('模型已停用或与当前供应商不兼容，请重新选择。');
       }
       if (values.credentialMode === 'managed') {
         const valid = (data.upstreamCredentials ?? []).some(
@@ -475,7 +617,7 @@ export function ModelsPage({ data, page, space, onNavigate, onRefresh, onToast, 
       const base = {
         definitionId: id,
         upstreamModel: String(values[`upstream:${id}`] ?? prev?.upstreamModel ?? id).trim(),
-        limits: prev?.limits ?? { mode: 'inherit' },
+        limits: pricesOnly ? (prev?.limits ?? { mode: 'none' }) : readMappingLimits(values, id),
       };
       if (!canPrice && !pricesOnly) return base;
       if (metered) {
@@ -517,6 +659,21 @@ export function ModelsPage({ data, page, space, onNavigate, onRefresh, onToast, 
       return;
     }
 
+    const protocolPaths: Record<string, string> = {};
+    if (String(values.protocolResponses ?? '').trim()) protocolPaths.responses = String(values.protocolResponses).trim();
+    if (String(values.protocolMessages ?? '').trim()) protocolPaths.messages = String(values.protocolMessages).trim();
+
+    const modalityPaths: Record<string, string> = {};
+    for (const k of NON_CHAT_KINDS) {
+      const path = String(values[`modalityPath:${k}`] ?? '').trim();
+      if (path) modalityPaths[k] = path;
+    }
+
+    const videoCancelPath = String(values.videoCancelPath ?? '').trim();
+    const videoCancellation = videoCancelPath
+      ? { path: videoCancelPath, method: (values.videoCancelMethod === 'DELETE' ? 'DELETE' : 'POST') as 'POST' | 'DELETE' }
+      : null;
+
     const existingProviderId = existing?.providerId ?? COMPATIBLE_PROVIDER_ID;
     const retainedRef = providerId === existingProviderId ? existing?.credentialRef ?? null : null;
     const payload: Record<string, unknown> = {
@@ -528,8 +685,11 @@ export function ModelsPage({ data, page, space, onNavigate, onRefresh, onToast, 
       credentialRef: values.credentialMode === 'keep' ? retainedRef : null,
       credentialSecret: values.credentialMode === 'inline' && String(values.credentialSecret ?? '').trim() ? String(values.credentialSecret) : undefined,
       active: values.active === 'true',
-      limits: existing?.limits ?? { mode: 'inherit' },
+      limits: readLimits('service', values),
       sharedCapacityId: values.sharedCapacityId || null,
+      protocolPaths: Object.keys(protocolPaths).length ? protocolPaths : null,
+      modalityPaths: Object.keys(modalityPaths).length ? modalityPaths : null,
+      videoCancellation,
       ...(pricingTrial ? { pricingTrial } : {}),
       mappings,
     };
@@ -537,7 +697,9 @@ export function ModelsPage({ data, page, space, onNavigate, onRefresh, onToast, 
     if (outcome.executed) {
       setEditing(null);
       const service = outcome.result as ModelService | undefined;
-      if (verifyOnSave.current && canVerify && service?.active) await doVerify(service);
+      if (verifyOnSave.current && canVerify && service?.active) {
+        await doVerify(service, true);
+      }
     }
   }
 
@@ -552,9 +714,45 @@ export function ModelsPage({ data, page, space, onNavigate, onRefresh, onToast, 
 
   const content = <div className="stack">
     <PageHead icon="server" title="模型服务" sub="按供应商模板接入上游服务，管理模型映射、计费与上游成本单价及连接验证。通过验证且价格完整后，前往模型池开放。"
-      actions={canWrite ? <button type="button" className="btn btn-primary" onClick={() => startNewService()}>接入模型服务</button> : undefined} />
+      actions={<>
+        <button type="button" className="btn" onClick={() => onNavigate('providers')}>供应商目录</button>
+        {canWrite && <button type="button" className="btn btn-primary" onClick={() => startNewService()}>接入模型服务</button>}
+      </>} />
 
-    {verifyNotice && <div className={`notice ${verifyNotice.tone === 'ok' ? 'is-ok' : verifyNotice.tone === 'bad' ? 'is-danger' : 'is-warn'}`} role="status">{verifyNotice.text}</div>}
+    {staleNotice && <div className="notice is-warn" role="status">{staleNotice}</div>}
+    {!canPrice && <div className="notice is-info">当前职责不含调价权限（仅可维护服务连接与模型映射）；计费单价与上游成本需由计价权限角色完善。</div>}
+
+    {passedCount === 0 && <section className="hero-card">
+      <div className="hero-main">
+        <div className="eyebrow">接入引导 · 就绪准备</div>
+        <h2>{data.services.length === 0 ? '接入第一条模型服务，开启企业模型网关' : '完成连接验证后即可在模型池开放使用'}</h2>
+        <p className="hero-sub">
+          {data.services.length === 0
+            ? '选择一个供应商模板并填入上游凭据，拉取模型并完成单价配置，验证通过后即可纳入模型池开放。'
+            : `当前已配置 ${data.services.length} 条服务，尚无已验证通过的启用服务。请点击下方「验证连接」确认上游可用。`}
+        </p>
+        <div className="hero-actions">
+          {data.services.length === 0 && canWrite && <button type="button" className="btn btn-primary" onClick={() => startNewService()}>选择供应商接入服务</button>}
+          {data.services.length > 0 && canVerify && (() => {
+            const firstPending = data.services.find(s => s.active && s.verification !== 'passed');
+            return firstPending ? <button type="button" className="btn btn-primary" disabled={checkingId !== null} onClick={() => void doVerify(firstPending)}>
+              验证 {firstPending.name}
+            </button> : null;
+          })()}
+          <button type="button" className="btn" onClick={() => onNavigate('catalog')}>查看模型登记</button>
+        </div>
+      </div>
+    </section>}
+
+    {verifyNotice && <div className={`notice ${verifyNotice.tone === 'ok' ? 'is-ok' : verifyNotice.tone === 'bad' ? 'is-danger' : 'is-warn'}`} role="status">
+      <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
+        <span>{verifyNotice.text}</span>
+        {verifyNotice.tone !== 'ok' && verifyNotice.serviceId && canWrite && (() => {
+          const target = data.services.find(s => s.id === verifyNotice.serviceId);
+          return target ? <button type="button" className="btn btn-sm" onClick={() => openEditor(target, false)}>修改本次服务配置</button> : null;
+        })()}
+      </div>
+    </div>}
 
     <StatStrip cells={[
       { label: '已接入服务', value: integer(data.services.length), note: '包含启停全部服务' },
@@ -571,13 +769,18 @@ export function ModelsPage({ data, page, space, onNavigate, onRefresh, onToast, 
       <div className="card-body tight">
         {data.services.length ? <div className="table-scroll"><table>
           <thead><tr>
-            <th scope="col">服务 / 供应商 / 映射模型</th><th scope="col">连接验证</th><th scope="col">价格确认</th>
+            <th scope="col">服务 / 供应商 / 映射模型</th><th scope="col">连接验证与协议</th><th scope="col">价格确认</th>
             <th scope="col">归属模型池</th><th scope="col" className="col-actions">操作</th>
           </tr></thead>
           <tbody>{data.services.map(s => {
             const pools = data.pools.filter(p => p.entries.some(e => e.serviceId === s.id));
             const priced = pricedCount(s);
-            return <tr key={s.id}>
+            const capMap = s.protocolCapabilities?.configVersion === s.configVersion ? s.protocolCapabilities.mappings : undefined;
+            const responsesNative = capMap ? Object.values(capMap).filter(m => m?.responses?.status === 'supported').length : 0;
+            const messagesNative = capMap ? Object.values(capMap).filter(m => m?.messages?.status === 'supported').length : 0;
+            const needsVerify = s.active && s.verification !== 'passed';
+            const needsPrice = s.active && s.verification === 'passed' && priced < s.mappings.length;
+            return <tr key={s.id} className={highlightId === s.id ? 'is-row-selected' : undefined}>
               <td>
                 <div className="row" style={{ gap: 8 }}>
                   <span className="cell-main">{s.name}</span>
@@ -593,19 +796,29 @@ export function ModelsPage({ data, page, space, onNavigate, onRefresh, onToast, 
                 <Pill tone={!s.active ? 'neutral' : s.verification === 'passed' ? 'ok' : s.verification === 'failed' ? 'bad' : 'warn'}>
                   {!s.active ? '已停用' : s.verification === 'passed' ? '已通过' : s.verification === 'failed' ? '未通过' : '未验证'}
                 </Pill>
+                {s.verifiedAt && <div className="cell-sub mono">{dateTime(s.verifiedAt)}</div>}
+                {(responsesNative > 0 || messagesNative > 0) && <div className="row" style={{ gap: 4, marginTop: 4, flexWrap: 'wrap' }}>
+                  {responsesNative > 0 && <span className="tag">Responses 原生 {responsesNative}</span>}
+                  {messagesNative > 0 && <span className="tag">Messages 原生 {messagesNative}</span>}
+                </div>}
                 {s.verificationMessage && <div className="cell-sub">{s.verificationMessage}</div>}
               </td>
               <td className="mono nowrap">
                 {priced} / {s.mappings.length} 个模型
                 {s.mappings.some(m => m.timePricing?.baseline || m.timePricing?.cost) && <div style={{ marginTop: 4 }}><Pill tone="info">含峰谷计价</Pill></div>}
               </td>
-              <td>{pools.length ? pools.map(p => p.name).join('、') : <span className="cell-sub">未入池</span>}</td>
+              <td>
+                {pools.length ? <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                  {pools.map(p => <button key={p.id} type="button" className="link-btn" onClick={() => nav.navigate('pools', { targetId: p.id })}>{p.name}</button>)}
+                </div> : <span className="cell-sub">未入池</span>}
+              </td>
               <td className="col-actions"><div className="row-actions">
-                {canVerify && s.active && <button type="button" className="link-btn" disabled={checkingId !== null} onClick={() => void doVerify(s)}>
+                {canVerify && s.active && <button type="button" className={needsVerify ? 'btn btn-sm btn-primary' : 'link-btn'} disabled={checkingId !== null} onClick={() => void doVerify(s)}>
                   {checkingId === s.id ? '验证中…' : '验证连接'}
                 </button>}
+                {canVerify && s.active && s.verification === 'passed' && <button type="button" className="link-btn" onClick={() => setAcceptanceService(s)}>实际接入验收</button>}
                 {canWrite && <button type="button" className="link-btn" onClick={() => openEditor(s, false)}>编辑</button>}
-                {canPrice && <button type="button" className="link-btn" onClick={() => openEditor(s, true)}>调价</button>}
+                {canPrice && <button type="button" className={needsPrice ? 'btn btn-sm btn-primary' : 'link-btn'} onClick={() => openEditor(s, true)}>调价</button>}
                 <button type="button" className="link-btn" onClick={() => void openHistory(s)}>记录</button>
               </div></td>
             </tr>;
@@ -616,6 +829,12 @@ export function ModelsPage({ data, page, space, onNavigate, onRefresh, onToast, 
         </EmptyState>}
       </div>
     </section>
+
+    <div className="row" style={{ gap: 10, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
+      <button type="button" className="btn btn-sm" onClick={() => onNavigate('catalog')}>前往模型登记</button>
+      <button type="button" className="btn btn-sm" onClick={() => onNavigate('pools')}>前往模型池开放</button>
+      <button type="button" className="btn btn-sm" onClick={() => onNavigate('capacity')}>前往容量与保护</button>
+    </div>
   </div>;
 
   function renderEditor(session: NonNullable<typeof editing>) {
@@ -705,6 +924,16 @@ export function ModelsPage({ data, page, space, onNavigate, onRefresh, onToast, 
         if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
           throw new Error('请填写不含凭据、参数或片段的 HTTP(S) 地址。');
         }
+        for (const [label, rawPath] of [
+          ['Responses 协议路径', values.protocolResponses],
+          ['Anthropic Messages 路径', values.protocolMessages],
+          ...NON_CHAT_KINDS.map(k => [`${MODEL_KINDS[k]}路径`, values[`modalityPath:${k}`]] as const),
+        ]) {
+          const p = String(rawPath ?? '').trim();
+          if (p && (!p.startsWith('/') || p.startsWith('//') || p.includes('..') || /\s|\?|#/.test(p))) {
+            throw new Error(`${label}必须是以单个 / 开头的合法相对路径。`);
+          }
+        }
         const nextPid = String(values.providerId || COMPATIBLE_PROVIDER_ID);
         if (values.credentialMode === 'managed') {
           const validCred = (data.upstreamCredentials ?? []).some(
@@ -750,7 +979,7 @@ export function ModelsPage({ data, page, space, onNavigate, onRefresh, onToast, 
         <span className="foot-note">
           {step === 1
             ? '至少选择 1 个模型进入下一步；支持从上游拉取目录并批量快捷登记。'
-            : 'Token 模型的三项上游成本必填（免费填 0），基准价未确认可留空。'}
+            : 'Token 模型的三项上游成本必填（免费填 0），基准价未确认可留空；可展开每行配置峰谷计价或映射限流。'}
         </span>
         <div className="foot-actions">
           <button type="button" className="btn" disabled={saving} onClick={() => setEditing(null)}>取消</button>
@@ -788,6 +1017,8 @@ export function ModelsPage({ data, page, space, onNavigate, onRefresh, onToast, 
       </div>
     </Modal>;
   }
+
+  const selectedRun = historyModal?.runs.find(r => r.id === historyModal.selectedRunId) ?? null;
 
   return <>{area && area.pages.length > 1
     ? <div className="page-with-nav"><AreaNav area={area} page={page} badges={badges} onNavigate={onNavigate} /><div>{content}</div></div>
@@ -842,25 +1073,125 @@ export function ModelsPage({ data, page, space, onNavigate, onRefresh, onToast, 
       onSubmit={saveQuickCredential}
       onClose={() => setQuickCred(null)} />}
 
-    {historyModal && <Modal title={`连接验证记录 · ${historyModal.name}`} subtitle="验证流量由平台承担内部诊断成本，不扣用户或项目额度。" icon="server" wide onClose={() => setHistoryModal(null)}
+    {postVerify && <Modal
+      title={`连接验证 · ${postVerify.service.name}`}
+      subtitle={`配置版本 v${postVerify.service.configVersion}`}
+      icon="server"
+      wide
+      onClose={() => { if (!postVerify.busy) setPostVerify(null); }}
+      footer={<div className="foot-actions">
+        {!postVerify.busy && postVerify.tone !== 'ok' && canWrite && <button type="button" className="btn" onClick={() => {
+          const latest = data.services.find(s => s.id === postVerify.service.id) ?? postVerify.service;
+          setPostVerify(null);
+          openEditor(latest, false);
+        }}>修改本次服务配置</button>}
+        {!postVerify.busy && postVerify.tone !== 'ok' && canVerify && <button type="button" className="btn btn-primary" onClick={() => {
+          const latest = data.services.find(s => s.id === postVerify.service.id) ?? postVerify.service;
+          void doVerify(latest, true);
+        }}>重新验证</button>}
+        {!postVerify.busy && postVerify.tone === 'ok' && <button type="button" className="btn btn-primary" onClick={() => { setPostVerify(null); onNavigate('pools'); }}>前往模型池开放</button>}
+        <button type="button" className="btn" disabled={postVerify.busy} onClick={() => setPostVerify(null)}>关闭</button>
+      </div>}>
+      {postVerify.busy && <div className="notice is-info">正在验证上游连接与协议探测，请稍候…</div>}
+      {!postVerify.busy && postVerify.message && <div className={`notice ${postVerify.tone === 'ok' ? 'is-ok' : postVerify.tone === 'bad' ? 'is-danger' : 'is-warn'}`}>
+        {postVerify.message}
+      </div>}
+      {postVerify.run && <div className="table-scroll" style={{ marginTop: 12 }}><table>
+        <thead><tr><th>模型 / 上游标识</th><th>协议</th><th>结果</th><th>说明</th></tr></thead>
+        <tbody>{postVerify.run.results.map((item, idx) => <tr key={`${item.definitionId}-${item.protocol ?? 'default'}-${idx}`}>
+          <td><div className="cell-main">{modelName(item.definitionId)}</div><div className="cell-sub mono">{item.upstreamModel}</div></td>
+          <td>{item.protocol ? PROTOCOL_NAMES[item.protocol] ?? item.protocol : '默认'}</td>
+          <td><Pill tone={item.outcome === 'passed' ? 'ok' : 'bad'}>{item.outcome === 'passed' ? '通过' : '失败'}</Pill></td>
+          <td>{item.message || '—'}</td>
+        </tr>)}</tbody>
+      </table></div>}
+    </Modal>}
+
+    {acceptanceService && <ModelAcceptanceModal
+      data={data}
+      service={acceptanceService}
+      onClose={() => setAcceptanceService(null)}
+      onResult={runItem => {
+        onToast('实际接入验收已完成，已在验证记录中留存证据。');
+        void openHistory(acceptanceService, runItem.id);
+      }}
+    />}
+
+    {historyModal && <Modal title={`连接验证与验收记录 · ${historyModal.name}`} subtitle="验证与验收流量由平台承担内部诊断成本，不扣用户或项目额度。" icon="server" size="xl" onClose={() => setHistoryModal(null)}
       footer={<div className="foot-actions"><button type="button" className="btn" onClick={() => setHistoryModal(null)}>关闭</button></div>}>
-      <section className="detail-group">
-        <div className="table-scroll"><table>
-          <thead><tr><th scope="col">开始时间</th><th scope="col">运行状态</th><th scope="col">通过 / 失败</th><th scope="col">配置版本</th><th scope="col" className="num">内部诊断成本</th></tr></thead>
-          <tbody>{historyModal.runs.map(r => {
-            const s = summarizeVerification(r);
-            return <tr key={r.id}>
-              <td className="mono">{dateTime(r.startedAt)}</td>
-              <td><Pill tone={r.state === 'completed' && s.failed === 0 ? 'ok' : 'warn'}>{r.state === 'completed' ? '已完成' : r.state === 'running' ? '验证中' : r.state}</Pill></td>
-              <td className="mono">{s.passed} / {s.failed}</td>
-              <td className="mono">v{r.configVersion}</td>
-              <td className="num mono">{s.internalCost === null ? '未知' : money(s.internalCost)}</td>
-            </tr>;
-          })}
-          {!historyModal.runs.length && <tr><td className="empty" colSpan={5}>还没有验证记录。</td></tr>}
-          </tbody>
-        </table></div>
-      </section>
+      <div className="detail-groups">
+        <section className="detail-group">
+          <div className="detail-head">执行批次（点击某行查看各模型与协议明细）</div>
+          <div className="table-scroll"><table>
+            <thead><tr>
+              <th scope="col">开始时间</th><th scope="col">运行状态</th><th scope="col">通过 / 失败</th>
+              <th scope="col">配置版本</th>
+              {canCost && <th scope="col" className="num">内部诊断成本</th>}
+              <th scope="col" className="col-actions">明细</th>
+            </tr></thead>
+            <tbody>{historyModal.runs.map(r => {
+              const s = summarizeVerification(r);
+              const isSelected = r.id === historyModal.selectedRunId;
+              return <tr key={r.id} className={isSelected ? 'is-row-selected is-clickable' : 'is-clickable'} onClick={() => setHistoryModal(prev => prev && ({ ...prev, selectedRunId: r.id }))}>
+                <td className="mono">{dateTime(r.startedAt)}</td>
+                <td><Pill tone={r.state === 'completed' && s.failed === 0 ? 'ok' : 'warn'}>{r.state === 'completed' ? '已完成' : r.state === 'running' ? '验证中' : r.state}</Pill></td>
+                <td className="mono">{s.passed} / {s.failed}</td>
+                <td className="mono">v{r.configVersion}</td>
+                {canCost && <td className="num mono">{s.internalCost === null ? '未知' : money(s.internalCost)}</td>}
+                <td className="col-actions"><button type="button" className="link-btn">{isSelected ? '查看中' : '展开明细'}</button></td>
+              </tr>;
+            })}
+            {!historyModal.runs.length && <tr><td className="empty" colSpan={canCost ? 6 : 5}>还没有验证记录。</td></tr>}
+            </tbody>
+          </table></div>
+        </section>
+
+        {selectedRun && <section className="detail-group">
+          <div className="detail-head">
+            <span>批次明细 · {dateTime(selectedRun.startedAt)}（配置 v{selectedRun.configVersion}）</span>
+            {selectedRun.completedAt && <span className="detail-head-sub mono">完成于 {dateTime(selectedRun.completedAt)}</span>}
+          </div>
+          {selectedRun.note && <div className="notice is-info" style={{ margin: '10px 14px 0' }}>{selectedRun.note}</div>}
+          {selectedRun.mappings.some(m => m.credential) && <div className="detail-subnote">
+            使用凭据版本：{Array.from(new Set(selectedRun.mappings.filter(m => m.credential).map(m => `${m.credential!.id} v${m.credential!.version}`))).join('、')}
+          </div>}
+          <div className="table-scroll"><table>
+            <thead><tr>
+              <th scope="col">模型 / 上游标识</th>
+              <th scope="col">协议 / 支持情况</th>
+              <th scope="col">结果 / HTTP</th>
+              <th scope="col">上游 Request ID</th>
+              <th scope="col">用量</th>
+              {canCost && <th scope="col" className="num">内部成本</th>}
+              <th scope="col">说明</th>
+            </tr></thead>
+            <tbody>{selectedRun.results.map((item, idx) => {
+              const usageText = item.meteredUsage
+                ? `${item.meteredUsage.quantity} ${METER_UNITS[item.meteredUsage.unit] ?? item.meteredUsage.unit}`
+                : item.usage.complete
+                  ? `输入 ${integer(item.usage.inputTokens ?? 0)} / 输出 ${integer(item.usage.outputTokens ?? 0)}${item.usage.cachedInputTokens ? ` / 缓存 ${integer(item.usage.cachedInputTokens)}` : ''}`
+                  : '用量未知';
+              return <tr key={`${item.definitionId}-${item.protocol ?? 'default'}-${idx}`}>
+                <td><div className="cell-main">{modelName(item.definitionId)}</div><div className="cell-sub mono">{item.upstreamModel}</div></td>
+                <td>
+                  <div>{item.protocol ? PROTOCOL_NAMES[item.protocol] ?? item.protocol : '默认'}</div>
+                  {item.support && <div className="cell-sub">{SUPPORT_LABELS[item.support] ?? item.support}</div>}
+                </td>
+                <td>
+                  <Pill tone={item.outcome === 'passed' ? 'ok' : 'bad'}>{item.outcome === 'passed' ? '通过' : '失败'}</Pill>
+                  {item.httpStatus !== null && <div className="cell-sub mono">HTTP {item.httpStatus}</div>}
+                </td>
+                <td className="mono">{item.upstreamRequestId || '—'}</td>
+                <td className="mono">{usageText}</td>
+                {canCost && <td className="num mono">{item.cost.amount === null ? (item.cost.state === 'price_unknown' ? '价格未知' : '未知') : money(item.cost.amount)}</td>}
+                <td>{item.message || item.errorCode || '—'}</td>
+              </tr>;
+            })}
+            {!selectedRun.results.length && <tr><td className="empty" colSpan={canCost ? 7 : 6}>该批次尚无探测结果。</td></tr>}
+            </tbody>
+          </table></div>
+        </section>}
+      </div>
     </Modal>}
     {!serviceReview && dialog}
   </>;

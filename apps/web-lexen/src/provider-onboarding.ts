@@ -3,6 +3,7 @@ import {
   modelProviders, type ModelDefinition, type ModelProvider, type ModelReferencePrice, type ModelService,
   type OfficialModelPreset, type PlatformSnapshot,
 } from '@ai-gateway/contracts';
+import { modelLinkedToProvider } from './model-readiness';
 
 export const COMPATIBLE_PROVIDER_ID = 'openai-compatible';
 const BUILTIN_IDS = new Set(BUILTIN_PROVIDERS.map(item => item.id));
@@ -42,7 +43,8 @@ export function eligibleModelsForProvider(data: PlatformSnapshot, providerId: st
   return data.definitions.filter(definition =>
     (keepExisting && existing?.mappings.some(mapping => mapping.definitionId === definition.id))
     || (definition.active
-      && !!supplier?.kinds.includes(definition.kind ?? 'chat')),
+      && !!supplier?.kinds.includes(definition.kind ?? 'chat')
+      && modelLinkedToProvider(definition, providerId)),
   );
 }
 

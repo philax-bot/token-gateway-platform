@@ -49,6 +49,7 @@ export function ServicePricing({ values, definitions, canPrice, pricesOnly, item
   const [notice, setNotice] = useState('');
   const [expanded, setExpanded] = useState('');
   const [expandedTimeId, setExpandedTimeId] = useState('');
+  const [expandedLimitId, setExpandedLimitId] = useState('');
   const [column, setColumn] = useState('costInput');
   const [amount, setAmount] = useState('');
   const get = (id: string, key: string) => cell(values, id, key);
@@ -84,8 +85,16 @@ export function ServicePricing({ values, definitions, canPrice, pricesOnly, item
     const q = quote(d);
     const unit = get(d.id, 'unit');
     if (!q || q.unit !== unit) return false;
-    const keys = unit === 'tokens' ? tokens : meters.slice(0, 2);
-    return keys.some(k => !get(d.id, k));
+    const isToken = unit === 'tokens';
+    const costOffPeak = isToken && usesOffPeakBase(values, d.id, 'cost');
+    const baseOffPeak = isToken && usesOffPeakBase(values, d.id, 'baseline');
+    const keys = isToken ? tokens : meters.slice(0, 2);
+    const half = isToken ? 3 : 1;
+    return keys.some((k, idx) => {
+      if (idx < half && costOffPeak) return false;
+      if (idx >= half && baseOffPeak) return false;
+      return !get(d.id, k);
+    });
   }) : [];
 
   function apply(changes: FormValues, customEmpty?: string) {
@@ -129,10 +138,16 @@ export function ServicePricing({ values, definitions, canPrice, pricesOnly, item
       const q = quote(d);
       if (mode === 'reference') {
         if (!q || q.unit !== unit) continue;
+        const isToken = unit === 'tokens';
+        const costOffPeak = isToken && usesOffPeakBase(values, id, 'cost');
+        const baseOffPeak = isToken && usesOffPeakBase(values, id, 'baseline');
         const prices = q.unit === 'tokens' ? [q.inputPrice, q.outputPrice, q.cachedInputPrice] : [q.price];
-        const keys = unit === 'tokens' ? tokens : meters.slice(0, 2);
+        const keys = isToken ? tokens : meters.slice(0, 2);
         keys.forEach((key, i) => {
-          if ((part === 'cost' && i >= prices.length) || (part === 'base' && i < prices.length)) return;
+          const isCost = i < prices.length;
+          if ((part === 'cost' && !isCost) || (part === 'base' && isCost)) return;
+          if (isCost && costOffPeak) return;
+          if (!isCost && baseOffPeak) return;
           const price = prices[i % prices.length];
           if (price != null && !get(id, key)) changes[key + ':' + id] = String(price);
         });
@@ -238,6 +253,8 @@ export function ServicePricing({ values, definitions, canPrice, pricesOnly, item
       if (!group.length) return null;
       const token = unit === 'tokens', keys = token ? tokens : meters;
       const checked = group.every(d => selected.includes(d.id));
+      const anyCostOffPeak = token && group.some(d => usesOffPeakBase(values, d.id, 'cost'));
+      const anyBaseOffPeak = token && group.some(d => usesOffPeakBase(values, d.id, 'baseline'));
       return <section key={unit} className="detail-group">
         <div className="detail-head">
           <span>{canPrice ? '元 / ' : ''}{title}（{group.length} 个模型）</span>
@@ -248,7 +265,11 @@ export function ServicePricing({ values, definitions, canPrice, pricesOnly, item
             {canPrice && <th rowSpan={2} style={{ width: 34 }}><input type="checkbox" aria-label={'全选' + title} checked={checked} onChange={() => setSelected(checked
               ? selected.filter(id => !group.some(d => d.id === id)) : [...new Set([...selected, ...group.map(d => d.id)])])} /></th>}
             <th rowSpan={2}>平台模型</th><th rowSpan={2}>上游模型 ID</th>
-            {canPrice && <><th colSpan={token ? 3 : 1}>上游成本价（必填）</th><th colSpan={token ? 3 : 1}>平台基准价</th>{!token && <th colSpan={2}>用量</th>}</>}
+            {canPrice && <>
+              <th colSpan={token ? 3 : 1}>{anyCostOffPeak ? '上游成本价 / 低谷成本价（必填）' : '上游成本价（必填）'}</th>
+              <th colSpan={token ? 3 : 1}>{anyBaseOffPeak ? '平台基准价 / 低谷基准价' : '平台基准价'}</th>
+              {!token && <th colSpan={2}>用量</th>}
+            </>}
             <th rowSpan={2} className="col-actions">状态 / 参考价</th>
           </tr><tr>{canPrice && keys.map((k, i) => <th key={k}>{token ? ['输入', '输出', '缓存输入'][i % 3] : labels[k]}</th>)}</tr></thead>
           <tbody>{group.map((d, row) => {
@@ -260,6 +281,9 @@ export function ServicePricing({ values, definitions, canPrice, pricesOnly, item
             const showTimePanel = token && canPrice && (expandedTimeId === id || (attempted && Boolean(tpError)));
             const costOffPeak = token && usesOffPeakBase(values, id, 'cost');
             const baseOffPeak = token && usesOffPeakBase(values, id, 'baseline');
+            const limitMode = String(values[`mapLimitMode:${id}`] ?? 'none');
+            const showLimitPanel = !pricesOnly && expandedLimitId === id;
+            const refFillable = Boolean(q && q.unit === unit && !(costOffPeak && baseOffPeak));
             return <Fragment key={id}><tr className={`price-row ${isChecked ? 'is-row-selected' : ''}`}>
               {canPrice && <td><input type="checkbox" aria-label={'勾选' + d.name} checked={isChecked} onChange={e => setSelected(e.target.checked ? [...selected, id] : selected.filter(x => x !== id))} /></td>}
               <td className="price-name">
@@ -305,13 +329,47 @@ export function ServicePricing({ values, definitions, canPrice, pricesOnly, item
                       onClick={() => setExpandedTimeId(expandedTimeId === id ? '' : id)}>
                       {showTimePanel ? '收起峰谷' : hasTimed ? '峰谷配置' : '峰谷计价'}
                     </button>}
+                    {!pricesOnly && <button type="button" className="link-btn" aria-expanded={showLimitPanel}
+                      onClick={() => setExpandedLimitId(showLimitPanel ? '' : id)}>
+                      {showLimitPanel ? '收起限流' : limitMode === 'custom' ? '已设限流' : limitMode === 'inherit' ? '继承限流' : '模型限流'}
+                    </button>}
                     {q && <button type="button" className="link-btn" aria-expanded={expanded === id}
                       onClick={() => setExpanded(expanded === id ? '' : id)}>{expanded === id ? '收起参考价' : '参考价'}</button>}
-                    {q && q.unit === unit && <button type="button" className="link-btn" onClick={() => batch('reference', [d])}>填入</button>}
+                    {refFillable && <button type="button" className="link-btn" onClick={() => batch('reference', [d])}>填入</button>}
                   </div>
                 </div>
               </td>
             </tr>
+            {showLimitPanel && <tr className={`ref-expand-row ${isChecked ? 'is-row-selected' : ''}`}><td colSpan={(canPrice ? keys.length : 0) + 4}>
+              <div className="stack" style={{ padding: '8px 4px', gap: 10 }}>
+                <div className="row" style={{ gap: 12, alignItems: 'flex-end', flexWrap: 'wrap' }}>
+                  <label className="field" style={{ margin: 0, minWidth: 180 }}>
+                    <span className="label">{d.name} 映射级保护方式</span>
+                    <Select compact searchable={false} value={limitMode}
+                      options={[
+                        { value: 'none', label: '本级不额外限制' },
+                        { value: 'inherit', label: '继承企业默认' },
+                        { value: 'custom', label: '自定义数值上限' },
+                      ]}
+                      onChange={v => patch({ [`mapLimitMode:${id}`]: v })} />
+                  </label>
+                  {limitMode === 'custom' && <>
+                    <label className="field" style={{ margin: 0, width: 120 }}><span className="label">RPM</span>
+                      <input className="input" type="number" min={1} placeholder="不限" value={String(values[`mapLimitRpm:${id}`] ?? '')}
+                        onChange={e => patch({ [`mapLimitRpm:${id}`]: e.target.value })} /></label>
+                    <label className="field" style={{ margin: 0, width: 130 }}><span className="label">TPM</span>
+                      <input className="input" type="number" min={1} placeholder="不限" value={String(values[`mapLimitTpm:${id}`] ?? '')}
+                        onChange={e => patch({ [`mapLimitTpm:${id}`]: e.target.value })} /></label>
+                    <label className="field" style={{ margin: 0, width: 110 }}><span className="label">并发</span>
+                      <input className="input" type="number" min={1} placeholder="不限" value={String(values[`mapLimitConcurrency:${id}`] ?? '')}
+                        onChange={e => patch({ [`mapLimitConcurrency:${id}`]: e.target.value })} /></label>
+                    <label className="field" style={{ margin: 0, width: 150 }}><span className="label">单次最大输出</span>
+                      <input className="input" type="number" min={1} placeholder="不限" value={String(values[`mapLimitMaxOut:${id}`] ?? '')}
+                        onChange={e => patch({ [`mapLimitMaxOut:${id}`]: e.target.value })} /></label>
+                  </>}
+                </div>
+              </div>
+            </td></tr>}
             {showTimePanel && <tr className={`ref-expand-row ${isChecked ? 'is-row-selected' : ''}`}><td colSpan={keys.length + 4}>
               <TimePricingEditor id={id} modelName={d.name} values={values} calendars={calendars} patch={patch} />
             </td></tr>}
@@ -324,10 +382,11 @@ export function ServicePricing({ values, definitions, canPrice, pricesOnly, item
                       : `单价 ${q.price}`}
                   </span>
                   <small>{q.checkedOn} 核对{q.conditions ? ` · ${q.conditions}` : ''} · <a href={q.sourceUrl} target="_blank" rel="noreferrer">官方定价页</a></small>
+                  {(costOffPeak || baseOffPeak) && <small>已启用低谷单价直录，对应栏位禁用官方标准参考价自动填入。</small>}
                 </div>
                 {q.unit === unit && <div className="ref-price-actions">
-                  <button type="button" className="btn btn-sm" onClick={() => batch('reference', [d], 'cost')}>填入成本价空白</button>
-                  <button type="button" className="btn btn-sm" onClick={() => batch('reference', [d], 'base')}>填入基准价空白</button>
+                  <button type="button" className="btn btn-sm" disabled={costOffPeak} title={costOffPeak ? '已启用低谷成本直录，请手动填写低谷成本价' : undefined} onClick={() => batch('reference', [d], 'cost')}>填入成本价空白</button>
+                  <button type="button" className="btn btn-sm" disabled={baseOffPeak} title={baseOffPeak ? '已启用低谷基准价直录，请手动填写低谷基准价' : undefined} onClick={() => batch('reference', [d], 'base')}>填入基准价空白</button>
                 </div>}
               </div>
             </td></tr>}</Fragment>;

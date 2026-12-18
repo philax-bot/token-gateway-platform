@@ -1,5 +1,8 @@
 import { useEffect, useState } from 'react';
-import { hasPermission, type AuditPage, type AuditQuery, type AuditRecord, type Member, type PlatformSnapshot, type RetentionCounts, type RetentionReport } from '@ai-gateway/contracts';
+import {
+  hasPermission, type AuditPage, type AuditQuery, type AuditRecord, type Member,
+  type PlatformSnapshot, type RetentionCounts, type RetentionReport,
+} from '@ai-gateway/contracts';
 import { loadRetention, queryAudit } from '../api';
 import { DateField } from '../date-field';
 import { EditorDialog, type FormValues } from '../editor';
@@ -31,6 +34,7 @@ export function SettingsPage({ data, page, space, active = true, focusCalendarTo
   const [retLoading, setRetLoading] = useState(false);
   const [retError, setRetError] = useState('');
   const [cleanReason, setCleanReason] = useState('');
+  const [cleanBusy, setCleanBusy] = useState(false);
 
   const [auditOpen, setAuditOpen] = useState(false);
   const [auditFilters, setAuditFilters] = useState({ search: '', actorId: '', action: '', from: '', to: '' });
@@ -41,6 +45,7 @@ export function SettingsPage({ data, page, space, active = true, focusCalendarTo
   const [auditBusy, setAuditBusy] = useState(false);
   const [auditError, setAuditError] = useState('');
   const [auditDetail, setAuditDetail] = useState<AuditRecord | null>(null);
+  const [auditTick, setAuditTick] = useState(0);
 
   const poolName = (id: string | null | undefined) => data.pools.find(p => p.id === id)?.name ?? '未设置';
   const limitsText = (limits: PlatformSnapshot['settings']['limits']) => limits.mode === 'none' ? '不额外限制'
@@ -49,23 +54,26 @@ export function SettingsPage({ data, page, space, active = true, focusCalendarTo
         .filter(([, v]) => v !== undefined).map(([k, v]) => `${k} ${integer(Number(v))}`).join(' · ') || '未设置数值';
 
   async function inspectRetention() {
-    if (!admin) return;
+    if (!canRead) return;
     setRetLoading(true); setRetError('');
     try { setRetention(await loadRetention()); }
     catch (cause) { setRetention(null); setRetError(cause instanceof Error ? cause.message : '无法检查保留记录'); }
     finally { setRetLoading(false); }
   }
 
-  useEffect(() => { if (admin) void inspectRetention(); }, [admin, data.revision]);
+  useEffect(() => { if (canRead) void inspectRetention(); }, [canRead, data.revision]);
+
   const [focusCalendar, setFocusCalendar] = useState(false);
   useEffect(() => {
     if (!active || !focusCalendarToken) return;
     setFocusCalendar(true);
     onConsumeFocusCalendar?.();
+    const timer = window.setTimeout(() => setFocusCalendar(false), 1200);
+    return () => window.clearTimeout(timer);
   }, [active, focusCalendarToken, onConsumeFocusCalendar]);
 
   useEffect(() => {
-    if (!auditOpen || !admin) return;
+    if (!auditOpen || !canRead) return;
     let alive = true;
     setAuditBusy(true); setAuditError('');
     queryAudit(auditQuery)
@@ -73,7 +81,7 @@ export function SettingsPage({ data, page, space, active = true, focusCalendarTo
       .catch(cause => { if (alive) setAuditError(cause instanceof Error ? cause.message : '操作审计读取失败'); })
       .finally(() => { if (alive) setAuditBusy(false); });
     return () => { alive = false; };
-  }, [auditOpen, admin, auditQuery]);
+  }, [auditOpen, canRead, auditQuery, auditTick]);
 
   function openEditor(kind: 'name' | 'defaults' | 'rate' | 'retention') {
     setEditing(kind);
@@ -114,9 +122,19 @@ export function SettingsPage({ data, page, space, active = true, focusCalendarTo
   }
 
   async function runCleanup() {
-    if (!retention || !cleanReason.trim()) return;
-    const outcome = await run('retention.run', { checkedAt: retention.checkedAt, fingerprint: retention.fingerprint, reason: cleanReason.trim() }, { success: '已完成记录清理。', danger: true });
-    if (outcome.executed) { setCleanReason(''); await inspectRetention(); }
+    if (!retention || !cleanReason.trim() || cleanBusy) return;
+    setCleanBusy(true);
+    try {
+      const count = retentionTotal(retention.eligible);
+      const outcome = await run('retention.run', {
+        checkedAt: retention.checkedAt,
+        fingerprint: retention.fingerprint,
+        reason: cleanReason.trim(),
+      }, { success: `已完成记录清理（共处理 ${integer(count)} 条）。`, danger: true });
+      if (outcome.executed) { setCleanReason(''); await inspectRetention(); }
+    } finally {
+      setCleanBusy(false);
+    }
   }
 
   function searchAudit() {
@@ -138,6 +156,9 @@ export function SettingsPage({ data, page, space, active = true, focusCalendarTo
     actions={<button type="button" className="btn" onClick={() => onNavigate('home')}>返回个人空间</button>}>
     当前账号没有企业设置或审计权限。
   </EmptyState></div>;
+
+  const totalPages = auditPage ? Math.max(1, Math.ceil(auditPage.total / 20)) : 1;
+  const sortedActions = auditCatalog.actions.slice().sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
 
   const content = <div className="stack">
     <PageHead icon="sliders" title="企业设置" sub="企业名称、默认模型池、美元结算汇率、计费日历、默认使用保护、数据保留策略与操作审计。"
@@ -169,7 +190,7 @@ export function SettingsPage({ data, page, space, active = true, focusCalendarTo
 
     {admin && <PricingCalendarSettings onRefresh={onRefresh} onToast={onToast} focusOnOpen={active && focusCalendar} />}
 
-    {admin && <section className="card">
+    <section className="card">
       <div className="card-head">
         <h2>通知、告警与会话保留</h2>
         <span className="card-sub">当前保留 {data.settings.retentionDays} 天 · {data.settings.retentionAutomatic ? '已开启每日自动清理' : '仅手动清理'}</span>
@@ -177,11 +198,11 @@ export function SettingsPage({ data, page, space, active = true, focusCalendarTo
           <button type="button" className="btn btn-sm" disabled={retLoading} onClick={() => void inspectRetention()}>
             <Icon name="refresh" size={14} />{retLoading ? '检查中…' : '重新检查'}
           </button>
-          <button type="button" className="btn btn-sm" onClick={() => openEditor('retention')}>调整保留策略</button>
+          {admin && <button type="button" className="btn btn-sm" onClick={() => openEditor('retention')}>调整保留策略</button>}
         </div>
       </div>
-      <div className="card-body">
-        <p className="secondary" style={{ marginBottom: 12 }}>账本、调用元数据、审批、开通记录和操作审计永久保留；对话正文不持久化。</p>
+      <div className="card-body stack">
+        <p className="secondary">账本、调用元数据、审批、开通记录和操作审计永久保留；对话正文不持久化。</p>
         {retError && <div className="notice is-danger" role="alert">{retError}</div>}
         {retention && <>
           <StatStrip inCard cells={[
@@ -190,53 +211,70 @@ export function SettingsPage({ data, page, space, active = true, focusCalendarTo
             { label: '可清理采集告警', value: integer(retention.eligible.collectionAlerts), note: '已恢复采集告警' },
             { label: '过期登录会话', value: integer(retention.eligible.sessions), note: `检查于 ${dateTime(retention.checkedAt)}` },
           ]} />
-          {retentionTotal(retention.eligible) > 0 ? <div className="stack" style={{ marginTop: 14 }}>
+
+          <details className="disclosure">
+            <summary>查看继续保留的运行记录</summary>
+            <dl className="kv-grid">
+              <div><dt>未读通知</dt><dd className="mono">{integer(retention.protected.unreadNotifications)}</dd></div>
+              <div><dt>未完成通知投递</dt><dd className="mono">{integer(retention.protected.unfinishedNotifications)}</dd></div>
+              <div><dt>活跃未恢复告警</dt><dd className="mono">{integer(retention.protected.activeAlerts)}</dd></div>
+              <div><dt>活跃登录会话</dt><dd className="mono">{integer(retention.protected.activeSessions)}</dd></div>
+            </dl>
+          </details>
+
+          {retention.lastRun && <div className="notice">
+            <b>最近一次清理检查</b>：{dateTime(retention.lastRun.executedAt)} · {retention.lastRun.source === 'automatic' ? '自动执行' : `手动（${data.members.find(m => m.id === retention.lastRun!.actorId)?.name ?? retention.lastRun.actorId}）`} ·
+            共移除通知 {integer(retention.lastRun.removed.notifications)}、业务告警 {integer(retention.lastRun.removed.alerts)}、采集告警 {integer(retention.lastRun.removed.collectionAlerts)}、过期会话 {integer(retention.lastRun.removed.sessions)}。
+          </div>}
+
+          {admin && (retentionTotal(retention.eligible) > 0 ? <div className="stack">
             <label className="field"><span className="label">清理原因<span className="req">*</span></span>
-              <textarea className="textarea" rows={2} value={cleanReason} placeholder="填写本次清理依据" onChange={e => setCleanReason(e.target.value)} />
+              <textarea className="textarea" rows={2} maxLength={2000} disabled={cleanBusy} value={cleanReason} placeholder="填写本次清理依据" onChange={e => setCleanReason(e.target.value)} />
             </label>
             <div className="row">
-              <button type="button" className="btn btn-danger" disabled={!cleanReason.trim()} onClick={() => void runCleanup()}>
-                预览清理 {retentionTotal(retention.eligible)} 条记录
+              <button type="button" className="btn btn-danger" disabled={!cleanReason.trim() || cleanBusy} onClick={() => void runCleanup()}>
+                {cleanBusy ? '正在处理…' : `预览清理 ${retentionTotal(retention.eligible)} 条记录`}
               </button>
             </div>
-          </div> : <p className="secondary" style={{ marginTop: 12 }}>当前没有可清理的过期运行记录。</p>}
+          </div> : <p className="secondary">当前没有可清理的过期运行记录。</p>)}
         </>}
       </div>
-    </section>}
+    </section>
 
-    {admin && <section className="card">
+    <section className="card">
       <div className="card-head">
         <h2>操作审计</h2>
         <span className="card-sub">覆盖全部已保留操作历史，不含正文与完整密钥。</span>
         <div className="card-actions">
+          {auditOpen && <button type="button" className="btn btn-sm" disabled={auditBusy} onClick={() => setAuditTick(t => t + 1)}><Icon name="refresh" size={14} />刷新最新记录</button>}
           <button type="button" className="btn btn-sm" onClick={() => setAuditOpen(o => !o)}>{auditOpen ? '收起审计查询' : '查找操作记录'}</button>
         </div>
       </div>
       {auditOpen && <>
-        <div className="filter-bar">
+        <form className="filter-bar" onSubmit={e => { e.preventDefault(); searchAudit(); }}>
           <label className="field grow"><span className="label">关键词</span>
-            <input className="input" value={auditFilters.search} placeholder="人员、对象、说明或记录编号" onChange={e => setAuditFilters(f => ({ ...f, search: e.target.value }))} /></label>
-          <label className="field"><span className="label">操作人</span>
+            <input className="input" maxLength={200} value={auditFilters.search} placeholder="人员、对象、说明或记录编号" onChange={e => setAuditFilters(f => ({ ...f, search: e.target.value }))} /></label>
+          <div className="field"><span className="label">操作人</span>
             <Select value={auditFilters.actorId} onChange={value => setAuditFilters(f => ({ ...f, actorId: value }))} options={[
               { value: '', label: '全部操作人' },
               ...auditCatalog.actors.map(a => ({ value: a.id, label: a.name })),
-            ]} /></label>
-          <label className="field"><span className="label">操作类型</span>
+            ]} /></div>
+          <div className="field"><span className="label">操作类型</span>
             <Select value={auditFilters.action} onChange={value => setAuditFilters(f => ({ ...f, action: value }))} options={[
               { value: '', label: '全部操作' },
-              ...auditCatalog.actions.map(a => ({ value: a.id, label: a.name })),
-            ]} /></label>
-          <label className="field"><span className="label">开始日期</span>
-            <DateField id="audit-from" value={auditFilters.from} onChange={v => setAuditFilters(f => ({ ...f, from: v }))} compact /></label>
-          <label className="field"><span className="label">结束日期</span>
-            <DateField id="audit-to" value={auditFilters.to} onChange={v => setAuditFilters(f => ({ ...f, to: v }))} compact /></label>
+              ...sortedActions.map(a => ({ value: a.id, label: a.name })),
+            ]} /></div>
+          <div className="field"><span className="label">开始日期</span>
+            <DateField id="audit-from" value={auditFilters.from} onChange={v => setAuditFilters(f => ({ ...f, from: v }))} compact /></div>
+          <div className="field"><span className="label">结束日期</span>
+            <DateField id="audit-to" value={auditFilters.to} onChange={v => setAuditFilters(f => ({ ...f, to: v }))} compact /></div>
           <div className="filter-bar-foot">
-            <span>{auditPage ? `符合条件 ${auditPage.total} 条 · 第 ${auditPrev.length + 1} 页` : '按条件检索审计记录'}</span>
+            <span>{auditPage ? `第 ${auditPrev.length + 1} / ${totalPages} 页 · 共 ${integer(auditPage.total)} 条 · 每页 20 条 · 翻页期间固定本次历史范围` : '按条件检索审计记录'}</span>
             <span className="grow" />
             <button type="button" className="btn btn-sm" onClick={() => { setAuditFilters({ search: '', actorId: '', action: '', from: '', to: '' }); setAuditPrev([]); setAuditQuery({ limit: 20 }); }}>清除筛选</button>
-            <button type="button" className="btn btn-sm btn-primary" disabled={auditBusy} onClick={searchAudit}>{auditBusy ? '查询中…' : '查询'}</button>
+            <button type="submit" className="btn btn-sm btn-primary" disabled={auditBusy}>{auditBusy ? '查询中…' : '查询'}</button>
           </div>
-        </div>
+        </form>
         <div className="card-body tight">
           {auditError && <div className="notice is-danger" role="alert">{auditError}</div>}
           {auditPage && auditPage.items.length > 0 ? <>
@@ -257,6 +295,7 @@ export function SettingsPage({ data, page, space, active = true, focusCalendarTo
                 setAuditPrev(p => p.slice(0, -1));
                 setAuditQuery(q => ({ ...q, cursor: last }));
               }}>上一页</button>
+              <span className="secondary">第 {auditPrev.length + 1} / {totalPages} 页</span>
               <button type="button" className="btn btn-sm" disabled={auditBusy || !auditPage.nextCursor} onClick={() => {
                 setAuditPrev(p => [...p, auditQuery.cursor]);
                 setAuditQuery(q => ({ ...q, cursor: auditPage.nextCursor! }));
@@ -265,7 +304,7 @@ export function SettingsPage({ data, page, space, active = true, focusCalendarTo
           </> : auditPage ? <p className="empty-note">没有符合条件的操作审计记录。</p> : null}
         </div>
       </>}
-    </section>}
+    </section>
   </div>;
 
   return <>{area && area.pages.length > 1
@@ -302,16 +341,25 @@ export function SettingsPage({ data, page, space, active = true, focusCalendarTo
             <div><dt>操作</dt><dd>{auditDetail.actionName}（<code className="mono">{auditDetail.action}</code>）</dd></div>
             <div><dt>操作人</dt><dd>{auditDetail.actorName}</dd></div>
             <div><dt>时间</dt><dd className="mono">{dateTime(auditDetail.createdAt)}</dd></div>
-            <div><dt>业务对象</dt><dd>{auditDetail.objectName}</dd></div>
+            <div><dt>业务对象</dt><dd>{auditDetail.objectName}{auditDetail.objectNameSource === 'current' ? '（当前名称，非历史快照）' : ''}</dd></div>
             <div><dt>说明</dt><dd>{auditDetail.reason || '未记录说明'}</dd></div>
           </dl>
         </section>
-        {auditDetail.summary.length > 0 && <section className="detail-group">
+        <section className="detail-group">
           <div className="detail-head">当次执行结果</div>
-          <dl className="detail-list">
+          {auditDetail.summary.length > 0 ? <dl className="detail-list">
             {auditDetail.summary.map((entry, idx) => <div key={idx}><dt>{entry.label}</dt><dd>{/^\d{4}-\d{2}-\d{2}T/.test(entry.value) ? dateTime(entry.value) : entry.value}</dd></div>)}
+          </dl> : <p className="secondary">该记录未附带额外的结构化执行摘要。</p>}
+        </section>
+        <section className="detail-group">
+          <div className="detail-head">排查用标识</div>
+          <dl className="detail-list">
+            <div><dt>记录编号</dt><dd className="mono">{auditDetail.id}</dd></div>
+            <div><dt>操作者标识</dt><dd className="mono">{auditDetail.actorId}</dd></div>
+            <div><dt>对象标识</dt><dd className="mono">{auditDetail.objectId ?? '无'}</dd></div>
+            <div><dt>动作代码</dt><dd className="mono">{auditDetail.action}</dd></div>
           </dl>
-        </section>}
+        </section>
       </div>
     </Modal>}
     {dialog}

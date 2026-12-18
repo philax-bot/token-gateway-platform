@@ -12,7 +12,7 @@ export type FieldSpec = {
   label: string;
   section?: string;
   sectionNote?: ReactNode;
-  type?: 'text' | 'number' | 'textarea' | 'select' | 'date' | 'datetime' | 'multiple' | 'person' | 'password' | 'choice';
+  type?: 'text' | 'number' | 'textarea' | 'select' | 'date' | 'datetime' | 'multiple' | 'person' | 'password' | 'choice' | 'import' | 'checkbox';
   required?: boolean;
   disabled?: boolean;
   options?: Option[];
@@ -22,10 +22,12 @@ export type FieldSpec = {
   min?: number;
   max?: number;
   step?: string;
+  accept?: string;
   full?: boolean;
   personScope?: PersonQuery['scope'];
   projectId?: string;
   multiplePeople?: boolean;
+  excludeIds?: string[];
   action?: { label: string; onClick: (values: FormValues) => void };
   show?: (values: FormValues) => boolean;
   onChange?: (value: string | string[], values: FormValues, previous: FormValues) => Partial<FormValues> | void;
@@ -35,11 +37,13 @@ export type FormValues = Record<string, string | string[]>;
 export function EditorDialog({ title, subtitle, icon, mark, top, bottom, fields, initial, submitLabel = '保存', submitTone = 'primary', note, onSubmit, onClose, wide, size }: {
   title: string | ((values: FormValues) => string); subtitle?: string; icon?: IconName;
   mark?: ReactNode | ((values: FormValues) => ReactNode);
-  top?: ReactNode;
+  top?: ReactNode | ((values: FormValues) => ReactNode);
   bottom?: (values: FormValues, patch: (updates: Partial<FormValues>) => void) => ReactNode;
   fields: FieldSpec[] | ((values: FormValues, patch: (updates: Partial<FormValues>) => void) => FieldSpec[]);
   initial: FormValues;
-  submitLabel?: string; submitTone?: 'primary' | 'danger'; note?: ReactNode;
+  submitLabel?: string | ((values: FormValues) => string);
+  submitTone?: 'primary' | 'danger' | ((values: FormValues) => 'primary' | 'danger');
+  note?: ReactNode;
   onSubmit: (values: FormValues) => Promise<unknown> | unknown; onClose: () => void; wide?: boolean; size?: 'sm' | 'md' | 'lg' | 'xl';
 }) {
   const formId = useId();
@@ -97,19 +101,23 @@ export function EditorDialog({ title, subtitle, icon, mark, top, bottom, fields,
 
   const resolvedTitle = typeof title === 'function' ? title(values) : title;
   const resolvedMark = typeof mark === 'function' ? mark(values) : mark;
-  return <Modal title={resolvedTitle} subtitle={subtitle} icon={icon ?? (submitTone === 'danger' ? 'shield' : 'sliders')} mark={resolvedMark}
-    tone={submitTone === 'danger' ? 'danger' : 'default'} onClose={onClose} wide={wide} size={size} footer={
+  const resolvedTop = typeof top === 'function' ? top(values) : top;
+  const resolvedSubmitLabel = typeof submitLabel === 'function' ? submitLabel(values) : submitLabel;
+  const resolvedTone = typeof submitTone === 'function' ? submitTone(values) : submitTone;
+
+  return <Modal title={resolvedTitle} subtitle={subtitle} icon={icon ?? (resolvedTone === 'danger' ? 'shield' : 'sliders')} mark={resolvedMark}
+    tone={resolvedTone === 'danger' ? 'danger' : 'default'} onClose={onClose} wide={wide} size={size} footer={
     <>
       <span className="foot-note">{note ?? '保存前会先预览权限与影响范围。'}</span>
       <div className="foot-actions">
         <button type="button" className="btn" onClick={onClose} disabled={busy}>取消</button>
-        <button type="submit" form={formId} className={`btn ${submitTone === 'danger' ? 'btn-danger' : 'btn-primary'}`} disabled={busy}>
-          {busy ? '正在处理…' : submitLabel}
+        <button type="submit" form={formId} className={`btn ${resolvedTone === 'danger' ? 'btn-danger' : 'btn-primary'}`} disabled={busy}>
+          {busy ? '正在处理…' : resolvedSubmitLabel}
         </button>
       </div>
     </>
   }>
-    {top}
+    {resolvedTop}
     <form id={formId} className="editor-grid" onSubmit={event => void submit(event)}>
       {!visible.length && <p className="secondary is-full">没有可填写的字段。</p>}
       {visible.map((field, index) => {
@@ -117,7 +125,7 @@ export function EditorDialog({ title, subtitle, icon, mark, top, bottom, fields,
         const fieldError = errors[field.key];
         const fieldId = `${formId}-${field.key}`;
         const describedBy = fieldError ? `${fieldId}-error` : field.help ? `${fieldId}-help` : undefined;
-        const full = field.full ?? (['textarea', 'date', 'datetime', 'multiple', 'person', 'choice'].includes(field.type ?? 'text'));
+        const full = field.full ?? (['textarea', 'date', 'datetime', 'multiple', 'person', 'choice', 'import', 'checkbox'].includes(field.type ?? 'text'));
         const showSection = field.section && (index === 0 || visible[index - 1]?.section !== field.section);
         return <Fragment key={field.key}>
           {showSection && <div className="editor-section">{field.section}</div>}
@@ -130,6 +138,23 @@ export function EditorDialog({ title, subtitle, icon, mark, top, bottom, fields,
           {field.type === 'textarea' && <textarea id={fieldId} className={`textarea ${fieldError ? 'is-invalid' : ''}`} value={String(value)}
             placeholder={field.placeholder} disabled={field.disabled} aria-invalid={fieldError ? true : undefined} aria-describedby={describedBy}
             onChange={event => setValue(field, event.target.value)} />}
+          {field.type === 'import' && <div className="stack">
+            <input type="file" accept={field.accept ?? '.csv,.tsv,.txt,text/csv,text/plain'} disabled={field.disabled}
+              onChange={event => {
+                const file = event.target.files?.[0];
+                if (!file) return;
+                void file.text().then(text => setValue(field, text));
+              }} />
+            <textarea id={fieldId} className={`textarea mono ${fieldError ? 'is-invalid' : ''}`} rows={6} value={String(value)}
+              placeholder={field.placeholder ?? '粘贴 CSV / TSV 内容，或通过上方按钮选择文件'} disabled={field.disabled}
+              aria-invalid={fieldError ? true : undefined} aria-describedby={describedBy}
+              onChange={event => setValue(field, event.target.value)} />
+          </div>}
+          {field.type === 'checkbox' && <label className="check-inline">
+            <input id={fieldId} type="checkbox" checked={value === 'true'} disabled={field.disabled}
+              onChange={event => setValue(field, event.target.checked ? 'true' : 'false')} />
+            <span>{field.placeholder ?? field.label}</span>
+          </label>}
           {field.type === 'select' && <Select id={fieldId} options={field.options ?? []}
             value={String(value)} placeholder={field.placeholder ?? '请选择'} emptyText={field.emptyText}
             required={field.required} clearable={!field.required && !(field.options ?? []).some(o => o.value === '')}
@@ -141,6 +166,7 @@ export function EditorDialog({ title, subtitle, icon, mark, top, bottom, fields,
             required={field.required} invalid={!!fieldError} disabled={field.disabled} describedBy={describedBy} />}
           {field.type === 'person' && <PersonField id={fieldId} scope={field.personScope ?? 'directory'} projectId={field.projectId}
             multiple={field.multiplePeople ?? true} value={Array.isArray(value) ? value : value ? [String(value)] : []}
+            excludeIds={field.excludeIds} disabled={field.disabled}
             onChange={next => setValue(field, field.multiplePeople === false ? next.slice(0, 1) : next)}
             required={field.required} invalid={!!fieldError} describedBy={describedBy} />}
           {(field.type === 'date' || field.type === 'datetime') && <DateField id={fieldId} mode={field.type} value={String(value)}

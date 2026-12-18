@@ -1,9 +1,14 @@
 import { useState } from 'react';
-import type { Entitlement, PlatformSnapshot, Plan } from '@ai-gateway/contracts';
+import { hasPermission, type Entitlement, type Member, type PlatformSnapshot, type Plan } from '@ai-gateway/contracts';
 import { EditorDialog, type FieldSpec, type FormValues } from '../editor';
 import { useCommands } from '../commands';
 import { AreaNav, EmptyState, PageHead, Pill } from '../ui';
 import { areaOf, pageBadges, type Space } from '../nav';
+import { useNav } from '../nav-context';
+import { formatLimitsSummary, limitFields, limitInitial, readLimits } from '../limit-fields';
+import {
+  availablePlanModels, canRepairTarget, planReadinessDetail, rangeProblem, readyPoolModelIds,
+} from '../model-readiness';
 import { date, money, todayStamp } from '../format';
 
 const MAX_MIGRATION_BATCH = 200;
@@ -13,11 +18,22 @@ export function PlansPage({ data, page, space, onNavigate, onRefresh, onToast, o
   onNavigate: (page: string) => void; onRefresh: () => Promise<boolean>; onToast: (message: string) => void;
   onUsePlan: (planId: string) => void;
 }) {
+  const nav = useNav();
   const area = areaOf(page, space);
   const badges = pageBadges(data);
+  const actor = data.actor as Member;
+  const canManage = hasPermission(actor, 'administration.manage');
   const { run, dialog, previewing } = useCommands({ data, refresh: onRefresh, notify: onToast });
   const [editing, setEditing] = useState<{ plan?: Plan; draft: FormValues } | null>(null);
   const [migrating, setMigrating] = useState<{ plan: Plan; draft: FormValues } | null>(null);
+
+  if (!canManage) {
+    return <div className="card"><EmptyState icon="lock" title="没有开通方案管理权限"
+      actions={<button type="button" className="btn" onClick={() => nav.navigate('home', { space: 'personal' })}>返回个人空间</button>}>
+      开通方案仅限企业运营管理员维护。
+    </EmptyState></div>;
+  }
+
   const poolName = (id: string) => data.pools.find(pool => pool.id === id)?.name ?? '模型池已不存在';
   const memberLabel = (id: string) => {
     const member = data.members.find(item => item.id === id);
@@ -31,19 +47,15 @@ export function PlansPage({ data, page, space, onNavigate, onRefresh, onToast, o
       .filter(b => b.entitlementId === entitlementId && !b.closedAt && Date.parse(b.expiresAt) > nowMs)
       .reduce((sum, b) => sum + b.availableAmount, 0);
 
-  const openModels = (poolId: string) => {
-    const pool = data.pools.find(item => item.id === poolId);
-    return (pool?.entries ?? []).filter(entry => entry.open)
-      .map(entry => data.definitions.find(definition => definition.id === entry.definitionId))
-      .filter((definition): definition is NonNullable<typeof definition> => !!definition && definition.active);
-  };
-  const planModels = (plan: Plan) => {
-    const open = new Set(openModels(plan.range.poolId).map(model => model.id));
-    return plan.range.mode === 'follow' ? [...open].length : plan.range.definitionIds.filter(id => open.has(id)).length;
-  };
+  const readyModelsOfPool = (poolId: string) => readyPoolModelIds(data, poolId)
+    .map(id => data.definitions.find(d => d.id === id))
+    .filter((d): d is NonNullable<typeof d> => Boolean(d));
 
   function openEditor(plan?: Plan) {
-    const defaultPool = data.pools.find(pool => openModels(pool.id).length > 0)?.id ?? data.pools[0]?.id ?? '';
+    const defaultPool = data.settings.personalDefaultPoolId
+      ?? data.pools.find(pool => readyPoolModelIds(data, pool.id).length > 0)?.id
+      ?? data.pools[0]?.id
+      ?? '';
     setEditing({
       plan,
       draft: plan ? {
@@ -52,10 +64,12 @@ export function PlansPage({ data, page, space, onNavigate, onRefresh, onToast, o
         cadence: plan.cadence, quotaDays: String(plan.quotaDays),
         entitlementDays: String(plan.entitlementDays), active: String(plan.active),
         existingSync: 'new_only', migrationReason: '',
+        ...limitInitial('plan', plan.limits),
       } : {
         name: '', poolId: defaultPool, mode: 'follow', definitionIds: [], amount: '100',
         cadence: 'monthly', quotaDays: '30', entitlementDays: '90', active: 'true',
         existingSync: 'new_only', migrationReason: '',
+        ...limitInitial('plan'),
       },
     });
   }
@@ -74,12 +88,14 @@ export function PlansPage({ data, page, space, onNavigate, onRefresh, onToast, o
 
   async function save(values: FormValues, plan?: Plan) {
     setEditing(current => current ? { ...current, draft: values } : null);
-    const models = openModels(String(values.poolId ?? ''));
     if (values.active === 'true') {
-      const selected = values.mode === 'specific'
-        ? (Array.isArray(values.definitionIds) ? values.definitionIds : []).filter(id => models.some(m => m.id === id))
-        : models;
-      if (!selected.length) throw new Error('启用方案要求所选模型池与范围内至少有一个开放且可用的模型。');
+      const problem = rangeProblem(
+        data,
+        String(values.poolId ?? ''),
+        String(values.mode ?? 'follow'),
+        Array.isArray(values.definitionIds) ? values.definitionIds : [],
+      );
+      if (problem) throw new Error(problem);
     }
     const wantsSync = Boolean(plan && values.existingSync === 'sync_after_save');
     const syncEntitlements = wantsSync && plan
@@ -104,10 +120,10 @@ export function PlansPage({ data, page, space, onNavigate, onRefresh, onToast, o
       },
       amount: Number(values.amount),
       cadence: values.cadence,
-      quotaDays: Number(values.quotaDays),
+      quotaDays: values.cadence === 'monthly' ? 30 : Number(values.quotaDays),
       entitlementDays: Number(values.entitlementDays),
       active: values.active === 'true',
-      limits: plan?.limits ?? { mode: 'inherit' },
+      limits: readLimits('plan', values),
     }, {
       success: wantsSync
         ? '方案已保存为新版本，请核对存量权益迁移预览。'
@@ -160,44 +176,56 @@ export function PlansPage({ data, page, space, onNavigate, onRefresh, onToast, o
   }
 
   function fields(values: FormValues): FieldSpec[] {
-    const models = openModels(String(values.poolId ?? ''));
+    const models = readyModelsOfPool(String(values.poolId ?? ''));
     const plan = editing?.plan;
-    const readyPools = data.pools.filter(pool => openModels(pool.id).length > 0 || pool.id === plan?.range.poolId);
+    const readyPools = data.pools.filter(pool => readyPoolModelIds(data, pool.id).length > 0 || pool.id === plan?.range.poolId);
+    const excludedPoolNames = data.pools.filter(p => !readyPools.some(r => r.id === p.id)).map(p => p.name);
     const activeList = plan ? activeEntitlementsOf(plan.id) : [];
     const sameCadence = activeList.filter(e => e.planSnapshot.cadence === String(values.cadence ?? ''));
     const crossCadenceCount = activeList.length - sameCadence.length;
     const syncDisabledReason = syncDisabledReasonFor(plan, String(values.cadence ?? ''), String(values.active ?? 'true'));
     const syncResetIfNeeded = (nextCadence: string, nextActive: string): Partial<FormValues> | undefined =>
       syncDisabledReasonFor(plan, nextCadence, nextActive) ? { existingSync: 'new_only' } : undefined;
+    const currentDetail = planReadinessDetail(data, {
+      active: values.active === 'true',
+      range: {
+        poolId: String(values.poolId ?? ''),
+        mode: (values.mode === 'specific' ? 'specific' : 'follow'),
+        definitionIds: Array.isArray(values.definitionIds) ? values.definitionIds : [],
+      },
+    });
     return [
       { key: 'name', label: '方案名称', required: true, placeholder: '例如：研发标准月包' },
       {
         key: 'poolId', label: '模型池', type: 'select', required: true,
         options: (readyPools.length ? readyPools : data.pools).map(pool => {
-          const count = openModels(pool.id).length;
-          return { value: pool.id, label: count ? `${pool.name}（${count} 个开放模型）` : `${pool.name}（暂无开放模型）` };
+          const count = readyPoolModelIds(data, pool.id).length;
+          return { value: pool.id, label: count ? `${pool.name}（${count} 个就绪开放模型）` : `${pool.name}（暂无就绪开放模型）` };
         }),
-        help: readyPools.length < data.pools.length ? '未开放模型的模型池未列入候选，请先到「模型池」开放模型。' : undefined,
+        help: excludedPoolNames.length ? `未列入候选（无就绪开放模型）：${excludedPoolNames.join('、')}。` : undefined,
+        action: currentDetail.fix && canRepairTarget(data, currentDetail.fix) && currentDetail.fix.kind !== 'plan'
+          ? { label: currentDetail.fix.label, onClick: () => { setEditing(null); nav.navigate(currentDetail.fix!.page, { space: 'operations', targetId: currentDetail.fix!.targetId }); } }
+          : undefined,
         onChange: () => ({ definitionIds: [] }),
       },
       {
         key: 'mode', label: '模型范围', type: 'choice', required: true, options: [
-          { value: 'follow', label: '跟随模型池', help: `自动包含池内开放模型，当前 ${models.length} 个。新增开放模型自动包含。` },
+          { value: 'follow', label: '跟随模型池', help: `自动包含池内就绪开放模型，当前 ${models.length} 个。新增开放模型自动包含。` },
           { value: 'specific', label: '仅指定模型', help: '只包含勾选的模型；池内后来开放的模型不会自动加入。' },
         ],
       },
       {
         key: 'definitionIds', label: '指定模型', type: 'multiple', required: true, show: current => current.mode === 'specific',
         options: models.map(model => ({ value: model.id, label: model.name, help: `${model.modelId} · ${model.contextTokens.toLocaleString('zh-CN')} tokens` })),
-        help: '只列出该池当前开放且可用的模型。',
+        help: '只列出该池当前已验证、定价完整且开放使用的模型。',
       },
       { key: 'amount', label: '每人额度（元）', type: 'number', required: true, min: 0, step: '0.01', help: '开通时写入额度批次；追加不影响已有批次。' },
       {
         key: 'cadence', label: '发放周期', type: 'select', required: true,
-        options: [{ value: 'monthly', label: '每月发放（不结转）' }, { value: 'once', label: '一次性' }],
+        options: [{ value: 'monthly', label: '每月发放（当月额度月底到期，不结转）' }, { value: 'once', label: '一次性' }],
         onChange: (value, next) => syncResetIfNeeded(String(value), String(next.active ?? 'true')),
       },
-      { key: 'quotaDays', label: '额度有效期（天）', type: 'number', required: true, min: 1, help: '每批额度的有效天数，到期未用完即失效。' },
+      { key: 'quotaDays', label: '额度有效期（天）', type: 'number', required: true, min: 1, show: v => v.cadence !== 'monthly', help: '一次性发放额度的有效天数，到期未用完即失效。' },
       { key: 'entitlementDays', label: '权益有效期（天）', type: 'number', required: true, min: 1, help: '方案权益的最长有效期，决定模型可用时间。' },
       {
         key: 'active', label: '状态', type: 'choice', required: true, options: [
@@ -206,6 +234,7 @@ export function PlansPage({ data, page, space, onNavigate, onRefresh, onToast, o
         ],
         onChange: (value, next) => syncResetIfNeeded(String(next.cadence ?? ''), String(value)),
       },
+      ...limitFields('plan', '方案默认保护'),
       ...(plan && activeList.length > 0 ? [
         {
           key: 'existingSync', label: '存量有效权益处理', section: '存量权益同步', type: 'choice' as const, required: true,
@@ -266,18 +295,23 @@ export function PlansPage({ data, page, space, onNavigate, onRefresh, onToast, o
   }
 
   const hasPlans = data.plans.length > 0;
+  const blockedActivePlans = data.plans.filter(p => p.active && planReadinessDetail(data, p).blocked);
+
   const content = <div className="stack">
     <PageHead icon="layers" title="开通方案" sub="方案只是模板：保存不会发放额度，开通时才逐人写入权益与额度批次。"
       meta={<div className="page-meta"><span className="meta-dot" aria-hidden="true" />运营空间<span className="meta-right">{todayStamp()}</span></div>}
       actions={hasPlans ? <button type="button" className="btn btn-primary" onClick={() => openEditor()}>新建方案</button> : undefined} />
 
+    {blockedActivePlans.length > 0 && <div className="notice is-warn" role="alert">
+      {blockedActivePlans.length} 个启用中的方案当前无法开通（{blockedActivePlans.map(p => p.name).join('、')}），请按下方卡点提示逐项修复。
+    </div>}
+
     {hasPlans ? <div className="plan-grid">
       {data.plans.slice().sort((a, b) => Number(b.active) - Number(a.active) || a.name.localeCompare(b.name, 'zh-CN')).map(plan => {
-        const count = planModels(plan);
-        const canUse = plan.active && count > 0;
-        const blockedHint = !plan.active
-          ? '方案已停用，无法用于开通'
-          : count === 0 ? '模型池没有开放且可用的模型，暂时不能用于开通' : undefined;
+        const detail = planReadinessDetail(data, plan);
+        const availNames = availablePlanModels(data, plan);
+        const canUse = plan.active && !detail.blocked;
+        const canFix = canRepairTarget(data, detail.fix);
         const activeList = activeEntitlementsOf(plan.id);
         const laggingAll = activeList.filter(e => e.planVersion < plan.version);
         const laggingEligible = laggingAll.filter(e => e.planSnapshot.cadence === plan.cadence);
@@ -289,19 +323,27 @@ export function PlansPage({ data, page, space, onNavigate, onRefresh, onToast, o
             <div className="card-actions">
               {laggingEligible.length > 0 && <Pill tone="warn">{laggingEligible.length} 条待迁移</Pill>}
               {laggingEligible.length === 0 && laggingCrossCadence.length > 0 && <Pill tone="neutral">{laggingCrossCadence.length} 条异周期</Pill>}
-              <Pill tone={!plan.active ? 'neutral' : count ? 'ok' : 'warn'}>{!plan.active ? '已停用' : count ? `${count} 个模型` : '无可用模型'}</Pill>
+              <Pill tone={!plan.active ? 'neutral' : canUse ? 'ok' : 'warn'}>{!plan.active ? '已停用' : canUse ? `${availNames.length} 个模型可用` : '暂不可用'}</Pill>
             </div>
           </div>
           <div className="card-body">
             <dl className="plan-facts">
               <div><dt>模型池</dt><dd>{poolName(plan.range.poolId)}</dd></div>
+              <div><dt>可用模型</dt><dd>{availNames.join('、') || '无'}</dd></div>
               <div><dt>每人额度</dt><dd className="mono">{money(plan.amount)}</dd></div>
-              <div><dt>发放</dt><dd>{plan.cadence === 'monthly' ? '每月' : '一次性'}</dd></div>
-              <div><dt>额度有效期</dt><dd>{plan.quotaDays} 天</dd></div>
+              <div><dt>发放</dt><dd>{plan.cadence === 'monthly' ? '每月（月底到期）' : `一次性（${plan.quotaDays} 天）`}</dd></div>
               <div><dt>权益有效期</dt><dd>{plan.entitlementDays} 天</dd></div>
-              <div><dt>版本</dt><dd className="mono">v{plan.version}{activeList.length > 0 ? ` · ${activeList.length} 人有效` : ''}</dd></div>
+              <div><dt>版本 / 保护</dt><dd className="mono">v{plan.version}{activeList.length > 0 ? ` · ${activeList.length} 人有效` : ''} · {formatLimitsSummary(plan.limits)}</dd></div>
             </dl>
-            {!count && plan.active && <p className="cell-sub" style={{ marginBottom: 10 }}>模型池没有开放且可用的模型，暂时不能用于开通。</p>}
+            {detail.summary && <div className={`notice ${detail.blocked ? 'is-warn' : ''}`} style={{ marginBottom: 10 }}>
+              {detail.summary}
+              {detail.nodes.length > 0 && <details style={{ marginTop: 6 }}>
+                <summary>查看不可用来源明细（{detail.nodes.length} 条）</summary>
+                <ul style={{ margin: '6px 0 0', paddingLeft: 18 }}>
+                  {detail.nodes.map((n, i) => <li key={`${n.serviceId}-${n.modelId}-${i}`}>{n.model} / {n.service}：{n.reason}</li>)}
+                </ul>
+              </details>}
+            </div>}
             {laggingEligible.length > 0 && <p className="cell-sub" style={{ marginBottom: 10 }}>
               {plan.active
                 ? `有 ${laggingEligible.length} 条有效存量权益仍为旧版本（${laggingVersions}），可迁移到 v${plan.version}；不补发或扣回已发余额。`
@@ -312,7 +354,10 @@ export function PlansPage({ data, page, space, onNavigate, onRefresh, onToast, o
             </p>}
             <div className="row-actions">
               <button type="button" className="link-btn" onClick={() => openEditor(plan)}>编辑</button>
-              <button type="button" className="link-btn" disabled={!canUse} title={blockedHint} onClick={() => onUsePlan(plan.id)}>用它开通</button>
+              <button type="button" className="link-btn" disabled={!canUse} title={detail.summary ?? undefined} onClick={() => onUsePlan(plan.id)}>用它开通</button>
+              {detail.blocked && detail.fix && canFix && detail.fix.kind !== 'plan' && (
+                <button type="button" className="link-btn" onClick={() => nav.navigate(detail.fix!.page, { space: 'operations', targetId: detail.fix!.targetId })}>{detail.fix.label}</button>
+              )}
               {laggingEligible.length > 0 && <button type="button" className="link-btn" disabled={!plan.active}
                 title={!plan.active ? '请先启用方案后再迁移存量权益' : undefined}
                 onClick={() => openMigration(plan)}>迁移旧版本（{laggingEligible.length}）</button>}

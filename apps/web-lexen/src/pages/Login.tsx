@@ -5,7 +5,9 @@ import { ApiError, login, setupWorkspace } from '../api';
 
 export interface BootStatus { required: boolean; tokenRequired: boolean; devLogin: boolean }
 
-export function Login({ boot, message, onDone }: { boot: BootStatus; message?: string; onDone: () => Promise<void> }) {
+export function Login({ boot, message, onInitialized, onDone }: {
+  boot: BootStatus; message?: string; onInitialized?: () => void; onDone: () => Promise<void>;
+}) {
   const [directoryId, setDirectoryId] = useState('');
   const [name, setName] = useState('');
   const [password, setPassword] = useState('');
@@ -22,6 +24,7 @@ export function Login({ boot, message, onDone }: { boot: BootStatus; message?: s
       if (setup) {
         await setupWorkspace({ directoryId: directoryId.trim(), name: name.trim(), password, bootstrapToken });
         setBootstrapToken('');
+        onInitialized?.();
       }
       await login(directoryId.trim(), password);
       setPassword('');

@@ -6,8 +6,8 @@ import { legacyWebUrl } from '../api';
 export function MigratingPage({ page, space, onNavigate }: { page: string; space: Space; onNavigate: (page: string) => void }) {
   const def = PAGES[page];
   const allIds = Object.keys(PAGES);
-  const doneLabels = allIds.filter(id => IMPLEMENTED.has(id)).map(pageLabel);
-  const pendingLabels = allIds.filter(id => !IMPLEMENTED.has(id)).map(pageLabel);
+  const doneLabels = allIds.filter(id => IMPLEMENTED.has(id)).map(id => pageLabel(id));
+  const pendingLabels = allIds.filter(id => !IMPLEMENTED.has(id)).map(id => pageLabel(id));
 
   return <div className="migrating">
     <PageHead icon={def?.icon ?? 'grid'} title={pageLabel(page)} sub={def?.lede}

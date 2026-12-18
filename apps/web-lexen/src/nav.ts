@@ -1,4 +1,5 @@
 import { hasOperationsAccess, hasPermission, type Member, type Permission, type PlatformSnapshot } from '@ai-gateway/contracts';
+import { isResponsibleForApproval } from './format';
 import type { IconName } from './icons';
 
 export type Space = 'operations' | 'personal';
@@ -19,7 +20,6 @@ export interface AreaDef {
   space: Space;
 }
 
-/* One line per page: what it is for and what the numbers mean. */
 const COPY: Record<string, { label: string; lede: string; icon?: IconName }> = {
   overview: { label: '运营工作台', lede: '需要你处理的事项、下一步建议，以及当前运营口径下的关键数字。', icon: 'home' },
   usage: { label: '用量驾驶舱', lede: '谁在用、用在哪、花了多少。按已结束调用统计，未知用量与待核对费用单列。', icon: 'chart' },
@@ -37,16 +37,16 @@ const COPY: Record<string, { label: string; lede: string; icon?: IconName }> = {
   capacity: { label: '容量与保护', lede: '查看各边界的保护配置、继承来源与共享关系。', icon: 'sliders' },
   calls: { label: '调用记录', lede: '每次已结束调用的结果、用量与计费依据。默认不保存、不展示正文。', icon: 'list' },
   reviews: { label: '费用核对', lede: '上游未返回完整用量时保留预占，需要人工核对之后才结算。', icon: 'checklist' },
-  monitoring: { label: '运行监控', lede: '服务健康、上游连通与采集状态。没有流量不代表健康。', icon: 'activity' },
+  monitoring: { label: '运行监控', lede: '服务健康、上游连通、实时容量与访问链路。没有流量不代表健康。', icon: 'activity' },
   safety: { label: '安全围栏', lede: '企业统一的输入规则、仅记录与拦截，以及不含正文的安全事件。', icon: 'shield' },
   'media-tasks': { label: '视频任务中心', lede: '视频生成任务的进度、取消与费用。', icon: 'video' },
-  settings: { label: '企业设置', lede: '企业名称、默认模型池、默认使用保护与数据保留。', icon: 'sliders' },
+  settings: { label: '企业设置', lede: '企业名称、默认模型池、默认使用保护、计费日历与数据保留。', icon: 'sliders' },
   keys: { label: '密钥与接入', lede: '密钥只用于工具接入，本身不增加余额。完整值仅在签发时显示一次。', icon: 'key' },
   home: { label: '开始使用', lede: '你当前可用的模型与额度。在线使用不需要先创建密钥。', icon: 'home' },
   online: { label: '在线使用', lede: '直接发起一次调用，结果与费用可在调用记录中追溯到同一请求编号。', icon: 'spark' },
   available: { label: '可用模型', lede: '按用途了解模型能力与关键参数，选择适合任务的模型。', icon: 'chip' },
   quota: { label: '我的额度', lede: '按用途查看额度来源、剩余金额，以及一次调用能使用的上限。', icon: 'wallet' },
-  multimodal: { label: '多模态工作台', lede: '用同一份额度处理图片、语音等非对话任务。', icon: 'image' },
+  multimodal: { label: '多模态工作台', lede: '用同一份额度处理图片、语音、向量、重排与视频任务。', icon: 'image' },
   agent: { label: '在线 Agent', lede: '用个人额度完成多步任务，并在调用记录中追溯费用。', icon: 'bot' },
   notifications: { label: '通知', lede: '审批结果、额度变化与运行告警的通知，可在原页面打开对应对象。', icon: 'bell' },
 };
@@ -73,7 +73,7 @@ const PERSONAL_AREAS: AreaDef[] = [
   { id: 'use', label: '在线使用', icon: 'spark', pages: ['online', 'available'], space: 'personal' },
   { id: 'wallet', label: '额度与密钥', icon: 'wallet', pages: ['quota', 'keys', 'approvals'], space: 'personal' },
   { id: 'records', label: '调用记录', icon: 'list', pages: ['calls'], space: 'personal' },
-  { id: 'tools', label: '工具与协作', icon: 'layers', pages: ['multimodal', 'agent', 'media-tasks', 'projects', 'applications'], space: 'personal' },
+  { id: 'tools', label: '工具与协作', icon: 'layers', pages: ['multimodal', 'agent', 'media-tasks', 'projects', 'leaderboard', 'applications'], space: 'personal' },
   { id: 'inbox', label: '通知', icon: 'bell', pages: ['notifications'], space: 'personal' },
 ];
 
@@ -90,7 +90,6 @@ const PAGE_PERMISSIONS: Record<string, Permission> = {
   settings: 'audit.read',
 };
 
-/** Pages that already exist in this build. Everything else renders an honest migration page. */
 export const IMPLEMENTED = new Set<string>([
   'overview', 'calls', 'reviews', 'home', 'online', 'quota', 'available', 'notifications',
   'onboarding', 'plans', 'approvals', 'members', 'keys', 'usage', 'leaderboard',
@@ -99,24 +98,37 @@ export const IMPLEMENTED = new Set<string>([
   'monitoring', 'safety', 'media-tasks', 'multimodal', 'agent',
 ]);
 
+export function isActiveProjectManager(snapshot?: PlatformSnapshot): boolean {
+  if (!snapshot) return false;
+  return snapshot.projects.some(p => p.status === 'active' && p.managerId === snapshot.actor.id);
+}
+
 export function canAccessOperations(actor: PlatformSnapshot['actor']): boolean {
   return hasOperationsAccess(actor as Member) || allowedPages(actor, 'operations').length > 0;
 }
 
-export function allowedPages(actor: PlatformSnapshot['actor'], space: Space): string[] {
+export function allowedPages(actor: PlatformSnapshot['actor'], space: Space, snapshot?: PlatformSnapshot): string[] {
   const areas = space === 'operations' ? OPS_AREAS : PERSONAL_AREAS;
   const ids = areas.flatMap(area => area.pages);
   return ids.filter(id => {
-    if (space === 'personal' && PERSONAL_OPEN.has(id)) return true;
+    if (space === 'personal') {
+      if (id === 'leaderboard') {
+        return hasPermission(actor as Member, 'usage.read.all') || isActiveProjectManager(snapshot);
+      }
+      if (id === 'applications' && snapshot && snapshot.applications.length === 0 && !hasPermission(actor as Member, 'finance.read')) {
+        return false;
+      }
+      if (PERSONAL_OPEN.has(id)) return true;
+    }
     const permission = PAGE_PERMISSIONS[id];
     if (!permission) return true;
     return hasPermission(actor as Member, permission);
   });
 }
 
-export function areasFor(actor: PlatformSnapshot['actor'], space: Space): AreaDef[] {
+export function areasFor(actor: PlatformSnapshot['actor'], space: Space, snapshot?: PlatformSnapshot): AreaDef[] {
   const source = space === 'operations' ? OPS_AREAS : PERSONAL_AREAS;
-  const allowed = new Set(allowedPages(actor, space));
+  const allowed = new Set(allowedPages(actor, space, snapshot));
   return source
     .map(area => ({ ...area, pages: area.pages.filter(page => allowed.has(page)) }))
     .filter(area => area.pages.length > 0);
@@ -126,29 +138,33 @@ export function areaOf(page: string, space: Space): AreaDef | undefined {
   return (space === 'operations' ? OPS_AREAS : PERSONAL_AREAS).find(area => area.pages.includes(page));
 }
 
-export function landingPage(actor: PlatformSnapshot['actor'], space: Space): string {
+export function landingPage(actor: PlatformSnapshot['actor'], space: Space, snapshot?: PlatformSnapshot): string {
   if (space === 'operations') {
-    const areas = areasFor(actor, space);
-    const workbench = areas.find(area => area.id === 'workbench');
-    if (workbench) return workbench.pages[0];
+    const allowed = new Set(allowedPages(actor, space, snapshot));
+    if (allowed.has('overview')) return 'overview';
+    if (hasPermission(actor as Member, 'monitoring.write') && allowed.has('monitoring')) return 'monitoring';
+    const areas = areasFor(actor, space, snapshot);
     return areas[0]?.pages[0] ?? 'overview';
   }
   return 'home';
 }
 
-export function pageLabel(id: string): string {
+export function pageLabel(id: string, space?: Space, snapshot?: PlatformSnapshot): string {
+  if (space === 'personal') {
+    if (id === 'leaderboard') return '项目用量';
+    if (id === 'approvals' && snapshot && !hasPermission(snapshot.actor as Member, 'finance.read') && !isActiveProjectManager(snapshot)) {
+      return '我的申请';
+    }
+  }
   return COPY[id]?.label ?? id;
 }
 
-/** Badge counts: only what the current account can act on. */
 export function pageBadges(data: PlatformSnapshot): Record<string, number> {
   const actor = data.actor;
   const badges: Record<string, number> = {};
-  const actionable = data.approvals.filter(approval => {
-    if (!['pending', 'approved', 'failed'].includes(approval.status)) return false;
-    if (approval.responsibleIds) return approval.responsibleIds.includes(actor.id);
-    return approval.status === 'pending' && approval.applicantId !== actor.id && actor.roles.includes('operator');
-  }).length;
+  const actionable = data.approvals.filter(approval =>
+    ['pending', 'approved', 'failed'].includes(approval.status) && isResponsibleForApproval(data, approval),
+  ).length;
   if (actionable) badges.approvals = actionable;
   if (hasPermission(actor as Member, 'finance.read') && data.pendingReviewCount) {
     badges.reviews = data.pendingReviewCount;

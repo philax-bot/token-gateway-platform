@@ -1,34 +1,47 @@
 import { useEffect, useMemo, useState } from 'react';
-import { hasPermission, QUOTA_FOREVER, type Application, type ApplicationActivity, type ApplicationDetail, type Member, type PlatformSnapshot } from '@ai-gateway/contracts';
+import {
+  hasPermission, QUOTA_FOREVER, type Application, type ApplicationActivity, type ApplicationDetail, type Member, type PlatformSnapshot,
+} from '@ai-gateway/contracts';
 import { applicationActivity, applicationDetail } from '../api';
 import { EditorDialog, type FieldSpec, type FormValues } from '../editor';
+import { KeyDetailsModal } from '../key-guide';
 import { useCommands } from '../commands';
 import { AreaNav, EmptyState, Modal, OutcomePill, PageHead, Pill, StatStrip } from '../ui';
 import { Icon } from '../icons';
 import { Select } from '../select';
 import { areaOf, pageBadges, type Space } from '../nav';
-import { date, dateTime, integer, labelBillable, money, todayStamp } from '../format';
+import { useNav } from '../nav-context';
+import { limitFields, limitInitial, readLimits } from '../limit-fields';
+import { organizationPath, readyPoolModelIds } from '../model-readiness';
+import {
+  auditActionLabel, date, dateTime, defaultExpiry, endOfDay, integer, isPermanentExpiry,
+  isResponsibleForApproval, labelBillable, money, toDateInput, todayStamp,
+} from '../format';
 
 type Key = PlatformSnapshot['keys'][number];
 const live = (batch: { closedAt?: string | null; expiresAt: string }) => !batch.closedAt && Date.parse(batch.expiresAt) > Date.now();
 const sum = (values: number[]) => Number(values.reduce((total, value) => total + value, 0).toFixed(6));
 const keyValid = (k: Key) => k.status === 'active' && Date.parse(k.expiresAt) > Date.now();
-const endOfDay = (value: string) => new Date(`${value}T23:59:59`).toISOString();
-const defaultExpiry = () => new Date(Date.now() + 90 * 86400000).toISOString().slice(0, 10);
+const keyExpiringSoon = (k: Key) => keyValid(k) && Date.parse(k.expiresAt) - Date.now() <= 7 * 86_400_000;
 
 export function ApplicationsPage({ data, page, space, onNavigate, onRefresh, onToast }: {
   data: PlatformSnapshot; page: string; space: Space;
   onNavigate: (page: string) => void; onRefresh: () => Promise<boolean>; onToast: (message: string) => void;
 }) {
+  const nav = useNav();
   const area = areaOf(page, space);
   const badges = pageBadges(data);
   const { run, dialog, previewing } = useCommands({ data, refresh: onRefresh, notify: onToast });
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [staleWarning, setStaleWarning] = useState('');
   const [query, setQuery] = useState('');
   const [stateFilter, setStateFilter] = useState('');
   const [scope, setScope] = useState('');
   const [activity, setActivity] = useState<Record<string, ApplicationActivity> | null>(null);
+  const [activityError, setActivityError] = useState('');
+  const [activityTick, setActivityTick] = useState(0);
   const [secret, setSecret] = useState<{ secret: string; key: Key } | null>(null);
+  const [keyDetailModal, setKeyDetailModal] = useState<{ keyId: string; guideOnly?: boolean } | null>(null);
   const [editor, setEditor] = useState<
     | { kind: 'app'; existing?: Application; draft: FormValues }
     | { kind: 'fund'; app: Application; draft: FormValues }
@@ -46,11 +59,22 @@ export function ApplicationsPage({ data, page, space, onNavigate, onRefresh, onT
   const ownerName = (id: string) => data.members.find(m => m.id === id)?.name ?? id;
 
   useEffect(() => {
-    if (!data.applications.length) return;
+    if (!nav.targetId) return;
+    const found = data.applications.find(a => a.id === nav.targetId);
+    if (found) { setSelectedId(found.id); setStaleWarning(''); }
+    else setStaleWarning(`未找到应用 ${nav.targetId}（可能已无可见权限或已被移除）。`);
+    nav.clearTarget();
+  }, [nav.targetId, data.applications]);
+
+  useEffect(() => {
+    if (!data.applications.length) { setActivity({}); setActivityError(''); return; }
     let alive = true;
-    applicationActivity().then(v => { if (alive) setActivity(v); }).catch(() => undefined);
+    setActivityError('');
+    applicationActivity()
+      .then(v => { if (alive) setActivity(v); })
+      .catch(e => { if (alive) { setActivity(null); setActivityError(e instanceof Error ? e.message : '应用调用状态读取失败'); } });
     return () => { alive = false; };
-  }, [data.revision, data.applications.length]);
+  }, [data.revision, data.applications.length, activityTick]);
 
   const appKeys = (id: string) => data.keys.filter(k => k.subjectType === 'application' && k.subjectId === id);
   const activeKeys = (id: string) => appKeys(id).filter(keyValid);
@@ -60,7 +84,7 @@ export function ApplicationsPage({ data, page, space, onNavigate, onRefresh, onT
 
   const paused = data.applications.filter(a => !a.active).length;
   const noKeyCount = data.applications.filter(a => seesKeys(a) && !activeKeys(a.id).length).length;
-  const pendingCount = data.approvals.filter(a => a.kind.startsWith('application_') && ['pending', 'approved', 'failed'].includes(a.status)).length;
+  const pendingCount = data.approvals.filter(a => a.kind.startsWith('application_') && ['pending', 'approved', 'failed'].includes(a.status) && (isResponsibleForApproval(data, a) || a.applicantId === actor.id)).length;
 
   const filterCount = [query.trim(), stateFilter, scope].filter(Boolean).length;
   const rows = useMemo(() => data.applications.filter(a => {
@@ -74,18 +98,25 @@ export function ApplicationsPage({ data, page, space, onNavigate, onRefresh, onT
   }).slice().sort((a, b) => Number(b.active) - Number(a.active) || a.name.localeCompare(b.name, 'zh-CN')), [data.applications, stateFilter, scope, query, actor.id]);
 
   function openAppEditor(existing?: Application) {
+    const defaultPool = data.settings.personalDefaultPoolId
+      ?? data.pools.find(p => readyPoolModelIds(data, p.id).length > 0)?.id
+      ?? data.pools[0]?.id ?? '';
     setEditor({
       kind: 'app', existing,
       draft: existing ? {
         name: existing.name, description: existing.description ?? '', ownerId: [existing.ownerId],
         handoffKeys: 'revoke', organizationId: existing.organizationId,
         billingMode: existing.billingMode ?? 'accounting',
+        completionChannelId: existing.completionChannelId ?? '',
         poolId: existing.range.poolId, rangeMode: existing.range.mode, definitionIds: existing.range.definitionIds,
         active: String(existing.active),
+        ...limitInitial('app', existing.limits),
       } : {
-        name: '', description: '', ownerId: [actor.id], organizationId: data.organizations[0]?.id ?? '',
-        billingMode: 'accounting', initialAmount: '', validity: 'permanent', expiresAt: defaultExpiry(),
-        poolId: data.settings.personalDefaultPoolId ?? data.pools[0]?.id ?? '', rangeMode: 'follow', definitionIds: [], active: 'true',
+        name: '', description: '', ownerId: [actor.id], organizationId: data.actor.organizationId || data.organizations[0]?.id || '',
+        billingMode: 'accounting', initialAmount: '', validity: 'permanent', expiresAt: defaultExpiry(90),
+        completionChannelId: '',
+        poolId: defaultPool, rangeMode: 'follow', definitionIds: [], active: 'true',
+        ...limitInitial('app'),
       },
     });
   }
@@ -96,6 +127,8 @@ export function ApplicationsPage({ data, page, space, onNavigate, onRefresh, onT
     if (editor.kind === 'app') {
       const owner = Array.isArray(values.ownerId) ? values.ownerId[0] : String(values.ownerId ?? '');
       const mode = editor.existing ? (editor.existing.billingMode ?? 'accounting') : String(values.billingMode);
+      const ownerChanged = Boolean(editor.existing && owner !== editor.existing.ownerId);
+      const revokingKeys = ownerChanged && values.handoffKeys === 'revoke' && appKeys(editor.existing!.id).length > 0;
       const payload: Record<string, unknown> = {
         id: editor.existing?.id,
         name: String(values.name).trim(),
@@ -104,15 +137,19 @@ export function ApplicationsPage({ data, page, space, onNavigate, onRefresh, onT
         organizationId: values.organizationId,
         billingMode: mode,
         handoffKeys: values.handoffKeys,
+        ...(admin ? { completionChannelId: values.completionChannelId || null } : {}),
         range: { poolId: values.poolId, mode: values.rangeMode, definitionIds: values.rangeMode === 'specific' ? values.definitionIds : [] },
         active: values.active === 'true',
-        limits: editor.existing?.limits ?? { mode: 'inherit' },
+        limits: readLimits('app', values),
       };
       if (!editor.existing && mode === 'quota') {
         payload.initialAmount = Number(values.initialAmount);
         payload.expiresAt = values.validity === 'permanent' ? QUOTA_FOREVER : endOfDay(String(values.expiresAt));
       }
-      const outcome = await run('save.application', payload, { success: editor.existing ? '应用已更新。' : '独立应用已创建。' });
+      const outcome = await run('save.application', payload, {
+        success: editor.existing ? '应用已更新。' : '独立应用已创建。',
+        danger: revokingKeys,
+      });
       if (outcome.executed) setEditor(null);
     } else if (editor.kind === 'fund') {
       const outcome = await run('application.fund', {
@@ -147,26 +184,35 @@ export function ApplicationsPage({ data, page, space, onNavigate, onRefresh, onT
       }, { success: isExtend ? '应用额度有效期已延长。' : '应用额度已回收。', danger: !isExtend });
       if (outcome.executed) setEditor(null);
     } else if (editor.kind === 'request') {
+      const owner = Array.isArray(values.ownerId) ? values.ownerId[0] : String(values.ownerId ?? '');
+      const accountingCreate = editor.reqKind === 'application_create' && values.billingMode === 'accounting';
       const outcome = await run('approval.submit', {
         kind: editor.reqKind, objectId: editor.appId ?? null, batchId: editor.batchId,
         name: editor.reqKind === 'application_create' ? String(values.name ?? '').trim() : '',
         billingMode: editor.reqKind === 'application_create' ? values.billingMode : undefined,
-        ownerId: actor.id, organizationId: actor.organizationId,
-        amount: editor.reqKind === 'application_extend' || (editor.reqKind === 'application_create' && values.billingMode === 'accounting') ? 0 : Number(values.amount || 0),
-        expiresAt: values.expiresAt ? endOfDay(String(values.expiresAt)) : QUOTA_FOREVER,
+        ownerId: owner || actor.id,
+        organizationId: values.organizationId || actor.organizationId,
+        amount: editor.reqKind === 'application_extend' || accountingCreate ? 0 : Number(values.amount || 0),
+        expiresAt: accountingCreate || values.validity === 'permanent' ? QUOTA_FOREVER : endOfDay(String(values.expiresAt)),
         scenario: String(values.scenario).trim(), reason: String(values.reason).trim(),
-      }, { confirm: false, success: '应用申请已提交。' });
-      if (outcome.executed) setEditor(null);
+      }, { success: '应用申请已提交。' });
+      if (outcome.executed) {
+        setEditor(null);
+        if (editor.reqKind === 'application_create' && outcome.result && typeof outcome.result === 'object' && 'id' in outcome.result) {
+          nav.navigate('approvals', { space: 'personal', targetId: String((outcome.result as { id: string }).id) });
+        }
+      }
     }
   }
 
   const appFields = (values: FormValues): FieldSpec[] => {
     const existing = editor?.kind === 'app' ? editor.existing : undefined;
-    const pool = data.pools.find(item => item.id === values.poolId);
-    const openModels = (pool?.entries ?? []).filter(e => e.open)
-      .map(e => data.definitions.find(d => d.id === e.definitionId))
-      .filter((d): d is NonNullable<typeof d> => !!d && d.active);
+    const readyPools = data.pools.filter(p => readyPoolModelIds(data, p.id).length > 0 || p.id === values.poolId);
+    const readyDefs = readyPoolModelIds(data, String(values.poolId ?? ''))
+      .map(id => data.definitions.find(d => d.id === id))
+      .filter((d): d is NonNullable<typeof d> => Boolean(d));
     const ownerChanged = !!existing && (Array.isArray(values.ownerId) ? values.ownerId[0] : values.ownerId) !== existing.ownerId;
+    const channels = data.notificationChannels ?? [];
     return [
       { key: 'name', label: '应用名称', required: true, placeholder: '例如：合同审查服务' },
       { key: 'ownerId', label: '应用负责人', type: 'person', personScope: 'owner', multiplePeople: false, required: true },
@@ -174,7 +220,7 @@ export function ApplicationsPage({ data, page, space, onNavigate, onRefresh, onT
         { value: 'revoke', label: '吊销旧密钥并重新签发', help: '推荐：旧负责人可能保留过完整密钥。' },
         { value: 'preserve', label: '保留旧密钥继续使用', help: '只交接管理权限，不中断现有调用。' },
       ] },
-      { key: 'organizationId', label: '归属组织', type: 'select', required: true, options: data.organizations.map(o => ({ value: o.id, label: o.name })) },
+      { key: 'organizationId', label: '归属组织', type: 'select', required: true, options: data.organizations.map(o => ({ value: o.id, label: organizationPath(data.organizations, o.id) })) },
       ...(!existing ? [
         { key: 'billingMode', label: '计费模式', type: 'choice' as const, required: true, options: [
           { value: 'accounting', label: '记账模式', help: '0 元起用，余额可为负，不因余额不足停用。' },
@@ -185,14 +231,24 @@ export function ApplicationsPage({ data, page, space, onNavigate, onRefresh, onT
         { key: 'expiresAt', label: '到期日', type: 'date' as const, required: true, show: (v: FormValues) => v.billingMode === 'quota' && v.validity !== 'permanent' },
       ] : []),
       { key: 'description', label: '接入用途', type: 'textarea', placeholder: '简述业务系统接入场景' },
-      { key: 'poolId', label: '模型池', type: 'select', required: true, options: data.pools.map(p => ({ value: p.id, label: p.name })), onChange: () => ({ definitionIds: [] }) },
+      {
+        key: 'poolId', label: '模型池', type: 'select', required: true,
+        options: (readyPools.length ? readyPools : data.pools).map(p => ({ value: p.id, label: `${p.name}（${readyPoolModelIds(data, p.id).length} 个就绪模型）` })),
+        onChange: () => ({ definitionIds: [] }),
+      },
       { key: 'rangeMode', label: '模型范围', type: 'choice', required: true, options: [
-        { value: 'follow', label: '跟随模型池', help: `当前包含 ${openModels.length} 个开放模型。` },
+        { value: 'follow', label: '跟随模型池', help: `当前包含 ${readyDefs.length} 个就绪开放模型。` },
         { value: 'specific', label: '仅指定模型', help: '只包含勾选的模型。' },
       ] },
       { key: 'definitionIds', label: '指定模型', type: 'multiple', required: true, show: v => v.rangeMode === 'specific',
-        options: openModels.map(m => ({ value: m.id, label: m.name, help: m.modelId })) },
+        options: readyDefs.map(m => ({ value: m.id, label: m.name, help: m.modelId })) },
+      ...(admin ? [{
+        key: 'completionChannelId', label: '视频任务完成回调（Webhook）', type: 'select' as const,
+        options: [{ value: '', label: '不配置回调' }, ...channels.map(ch => ({ value: ch.id, label: `${ch.name}${ch.active ? '' : '（已停用）'}` }))],
+        help: '异步视频任务完成或失败时自动推送到所选 Webhook 接收端。',
+      }] : []),
       { key: 'active', label: '状态', type: 'choice', required: true, options: [{ value: 'true', label: '启用' }, { value: 'false', label: '暂停' }] },
+      ...limitFields('app', '应用整体保护'),
     ];
   };
 
@@ -207,15 +263,20 @@ export function ApplicationsPage({ data, page, space, onNavigate, onRefresh, onT
         : !isOps
           ? <button type="button" className="btn btn-primary" onClick={() => setEditor({
             kind: 'request', reqKind: 'application_create', title: '申请创建独立应用',
-            draft: { name: '', billingMode: 'accounting', amount: '200', expiresAt: defaultExpiry(), scenario: '', reason: '' },
+            draft: { name: '', ownerId: [actor.id], organizationId: actor.organizationId, billingMode: 'accounting', amount: '200', validity: 'permanent', expiresAt: defaultExpiry(90), scenario: '', reason: '' },
           })}>申请创建应用</button>
           : undefined} />
+
+    {staleWarning && <div className="notice is-warn" role="status">{staleWarning}</div>}
+    {activityError && <div className="notice is-warn" role="alert">
+      {activityError}（部分调用状态显示为未知）<button type="button" className="link-btn" onClick={() => setActivityTick(t => t + 1)}>重试</button>
+    </div>}
 
     <StatStrip cells={[
       { label: '应用总数', value: integer(data.applications.length), note: '权限内可见' },
       { label: '已暂停', value: integer(paused), note: '暂停期间不接受调用', tone: paused ? 'alert' : undefined },
       { label: '无有效密钥', value: integer(noKeyCount), note: '可查看密钥的应用中', tone: noKeyCount ? 'alert' : undefined },
-      { label: '应用申请中', value: integer(pendingCount), note: '额度或模式切换进度', tone: pendingCount ? 'alert' : undefined },
+      { label: '应用申请中', value: integer(pendingCount), note: '待你处理或我发起的', tone: pendingCount ? 'alert' : undefined },
     ]} />
 
     <section className="card">
@@ -227,52 +288,78 @@ export function ApplicationsPage({ data, page, space, onNavigate, onRefresh, onT
       <div className="filter-bar">
         <label className="field grow"><span className="label">搜索</span>
           <input className="input" value={query} placeholder="名称、接入用途或负责人" onChange={e => setQuery(e.target.value)} /></label>
-        <label className="field"><span className="label">状态</span>
+        <div className="field"><span className="label">状态</span>
           <Select value={stateFilter} onChange={setStateFilter} options={[
             { value: '', label: '全部状态' },
             { value: 'active', label: '已启用' },
             { value: 'paused', label: '已暂停' },
             { value: 'nokey', label: '无有效密钥' },
             { value: 'nobalance', label: '额度模式余额不足' },
-          ]} /></label>
-        <label className="field"><span className="label">负责人</span>
+          ]} /></div>
+        <div className="field"><span className="label">负责人</span>
           <Select value={scope} onChange={setScope} options={[
             { value: '', label: '全部负责人' },
             { value: 'owned', label: '我负责的' },
-          ]} /></label>
+          ]} /></div>
       </div>
       <div className="card-body tight">
         {rows.length ? <div className="table-scroll"><table>
           <thead><tr><th scope="col">应用</th><th scope="col">接入状态</th><th scope="col">负责人</th><th scope="col">模式 / 余额</th><th scope="col">有效密钥</th><th scope="col">最近调用</th><th scope="col" className="col-actions">操作</th></tr></thead>
           <tbody>{rows.map(app => {
             const keys = activeKeys(app.id);
+            const allK = appKeys(app.id);
+            const earliestKeyExp = keys.slice().sort((a, b) => a.expiresAt.localeCompare(b.expiresAt))[0]?.expiresAt;
             const bal = balanceOf(app);
             const hist = activity?.[app.id];
             const noKey = seesKeys(app) && !keys.length;
             const noBal = seesFunds(app) && app.billingMode !== 'accounting' && bal <= 0;
+            const lastFailed = hist?.lastCall && hist.lastFailure && hist.lastCall.requestId === hist.lastFailure.requestId;
+            const lastCancelled = hist?.lastCall?.outcome === 'client_cancelled';
             const statusPill = !app.active ? { tone: 'neutral' as const, label: '已暂停' }
               : noKey ? { tone: 'warn' as const, label: '无有效密钥' }
                 : noBal ? { tone: 'bad' as const, label: '无可用额度' }
-                  : hist?.lastSuccess ? { tone: 'ok' as const, label: '已接通' }
-                    : { tone: 'info' as const, label: '等待首次调用' };
+                  : activityError ? { tone: 'neutral' as const, label: '调用状态未知' }
+                    : lastFailed ? { tone: 'bad' as const, label: '最近调用失败' }
+                      : lastCancelled ? { tone: 'warn' as const, label: '最近调用已取消' }
+                        : hist?.lastSuccess ? { tone: 'ok' as const, label: '已接通' }
+                          : { tone: 'info' as const, label: '等待首次调用' };
             return <tr key={app.id} className="is-clickable" onClick={() => setSelectedId(app.id)}>
               <td><div className="cell-main">{app.name}</div><div className="cell-sub">{app.description || '无说明'}</div></td>
-              <td><Pill tone={statusPill.tone}>{statusPill.label}</Pill></td>
+              <td>
+                <Pill tone={statusPill.tone}>{statusPill.label}</Pill>
+                {lastFailed && hist?.lastSuccess && <div className="cell-sub">曾成功接通</div>}
+              </td>
               <td><div className="cell-main">{ownerName(app.ownerId)}</div>{app.ownerId === actor.id && <div className="cell-sub">我负责</div>}</td>
-              <td><div className="cell-main">{app.billingMode === 'accounting' ? '记账模式' : '额度模式'}</div>
-                <div className="cell-sub mono">{seesFunds(app) ? money(bal) : '余额不可见'}</div></td>
-              <td className="mono">{seesKeys(app) ? `${keys.length} 把` : '无权限'}</td>
-              <td className="mono">{hist?.lastCall ? dateTime(hist.lastCall.completedAt) : '无调用'}</td>
+              <td>
+                <div className="cell-main">{app.billingMode === 'accounting' ? '记账模式' : '额度模式'}</div>
+                <div className="cell-sub mono">{seesFunds(app) ? `${money(bal)}${app.billingMode === 'accounting' ? ' · 允许负余额' : ''}` : '余额不可见'}</div>
+              </td>
+              <td className="mono">
+                {seesKeys(app) ? <>
+                  <div>{keys.length} 把</div>
+                  <div className="cell-sub">{earliestKeyExp ? `最早 ${date(earliestKeyExp)} 到期` : allK.length ? `已失效 ${allK.length} 把` : '从未签发'}</div>
+                </> : '无权限'}
+              </td>
+              <td className="mono">{activityError ? '未知' : hist?.lastCall ? dateTime(hist.lastCall.completedAt) : '无调用'}</td>
               <td className="col-actions" onClick={e => e.stopPropagation()}><div className="row-actions" style={{ justifyContent: 'flex-end' }}>
                 <button type="button" className="link-btn" onClick={() => setSelectedId(app.id)}>进入接入</button>
+                {app.active && app.billingMode !== 'accounting' && (canFund || app.ownerId === actor.id) && (
+                  <button type="button" className="link-btn" onClick={() => canFund
+                    ? setEditor({ kind: 'fund', app, draft: { amount: '', validity: 'permanent', expiresAt: defaultExpiry(90), reason: '' } })
+                    : setEditor({ kind: 'request', reqKind: 'application_quota', appId: app.id, title: `申请应用额度 · ${app.name}`, draft: { amount: '', validity: 'dated', expiresAt: defaultExpiry(90), scenario: '', reason: '' } })}>
+                    {canFund ? '追加额度' : '申请额度'}
+                  </button>
+                )}
                 {app.active && (admin || app.ownerId === actor.id) && <button type="button" className="link-btn" onClick={() => setEditor({
-                  kind: 'key', app, draft: { name: `${app.name} 接入`, expiresAt: defaultExpiry() },
+                  kind: 'key', app, draft: { name: `${app.name} 接入`, expiresAt: defaultExpiry(90) },
                 })}>签发密钥</button>}
               </div></td>
             </tr>;
           })}</tbody>
         </table></div> : <EmptyState icon="globe" title={data.applications.length ? '没有符合条件的应用' : '还没有独立应用'}
-          actions={data.applications.length ? <button type="button" className="btn" onClick={() => { setQuery(''); setStateFilter(''); setScope(''); }}>清除筛选</button> : undefined}>
+          actions={data.applications.length ? <button type="button" className="btn" onClick={() => { setQuery(''); setStateFilter(''); setScope(''); }}>清除筛选</button>
+            : isOps && admin ? <button type="button" className="btn btn-primary" onClick={() => openAppEditor()}>创建应用</button>
+              : <button type="button" className="btn" onClick={() => nav.navigate('online', { space: 'personal' })}>去在线使用</button>}>
           {data.applications.length ? '调整筛选条件后再看。' : '应用为业务系统或自动化工作流分配独立模型范围、额度与密钥。'}
         </EmptyState>}
       </div>
@@ -281,18 +368,29 @@ export function ApplicationsPage({ data, page, space, onNavigate, onRefresh, onT
 
   const main = selectedApp
     ? <ApplicationDetailView app={selectedApp} data={data} space={space} admin={admin} canFund={canFund}
+      activity={activity?.[selectedApp.id]}
       onBack={() => setSelectedId(null)}
       onEdit={() => openAppEditor(selectedApp)}
-      onIssueKey={() => setEditor({ kind: 'key', app: selectedApp, draft: { name: `${selectedApp.name} 接入`, expiresAt: defaultExpiry() } })}
+      onIssueKey={() => setEditor({ kind: 'key', app: selectedApp, draft: { name: `${selectedApp.name} 接入`, expiresAt: defaultExpiry(90) } })}
+      onInspectKey={(keyId, guideOnly) => setKeyDetailModal({ keyId, guideOnly })}
       onFund={() => canFund
-        ? setEditor({ kind: 'fund', app: selectedApp, draft: { amount: '', validity: 'permanent', expiresAt: defaultExpiry(), reason: '' } })
-        : setEditor({ kind: 'request', reqKind: 'application_quota', appId: selectedApp.id, title: `申请应用额度 · ${selectedApp.name}`, draft: { amount: '', expiresAt: defaultExpiry(), scenario: '', reason: '' } })}
+        ? setEditor({ kind: 'fund', app: selectedApp, draft: { amount: '', validity: 'permanent', expiresAt: defaultExpiry(90), reason: '' } })
+        : setEditor({ kind: 'request', reqKind: 'application_quota', appId: selectedApp.id, title: `申请应用额度 · ${selectedApp.name}`, draft: { amount: '', validity: 'dated', expiresAt: defaultExpiry(90), scenario: '', reason: '' } })}
       onSwitchBilling={() => setEditor({
         kind: 'request', reqKind: 'application_billing', appId: selectedApp.id, title: `申请切换为额度模式 · ${selectedApp.name}`,
-        draft: { amount: '500', expiresAt: defaultExpiry(), scenario: '按预算控制应用成本', reason: '' },
+        draft: { amount: '500', validity: 'dated', expiresAt: defaultExpiry(90), scenario: '按预算控制应用成本', reason: '' },
       })}
       onKeyStatus={(key, next) => setEditor({ kind: 'keyStatus', key, next, draft: { reason: '' } })}
-      onQuotaChange={(batchId, op) => setEditor({ kind: 'quotaChange', app: selectedApp, batchId, op, draft: { amount: '', validity: 'dated', expiresAt: defaultExpiry(), reason: '' } })} />
+      onQuotaChange={(batchId, op, currentExpiresAt) => {
+        const expDate = toDateInput(currentExpiresAt) || defaultExpiry(90);
+        const validity = isPermanentExpiry(currentExpiresAt) ? 'permanent' : 'dated';
+        if (op === 'extend' && !canFund) {
+          setEditor({ kind: 'request', reqKind: 'application_extend', appId: selectedApp.id, batchId, title: `申请延长应用额度有效期 · ${selectedApp.name}`, draft: { validity, expiresAt: expDate, scenario: '应用额度延期', reason: '' } });
+        } else {
+          setEditor({ kind: 'quotaChange', app: selectedApp, batchId, op, draft: { amount: '', validity, expiresAt: expDate, reason: '' } });
+        }
+      }}
+      onOpenCall={requestId => nav.navigate('calls', { space, targetId: requestId })} />
     : listView;
 
   return <>{area && area.pages.length > 1
@@ -305,7 +403,7 @@ export function ApplicationsPage({ data, page, space, onNavigate, onRefresh, onT
 
     {editor && !previewing && editor.kind === 'fund' && <EditorDialog title={`发放应用额度 · ${editor.app.name}`} wide
       fields={[
-        { key: 'amount', label: '发放金额（元）', type: 'number', required: true, min: 0.01, step: '0.01' },
+        { key: 'amount', label: '发放金额（元）', type: 'number', required: true, min: 0.000001, step: '0.01' },
         { key: 'validity', label: '有效期', type: 'choice', required: true, options: [{ value: 'permanent', label: '长期有效' }, { value: 'dated', label: '指定到期日' }] },
         { key: 'expiresAt', label: '到期日', type: 'date', required: true, show: v => v.validity !== 'permanent' },
         { key: 'reason', label: '发放原因', type: 'textarea', required: true },
@@ -329,7 +427,7 @@ export function ApplicationsPage({ data, page, space, onNavigate, onRefresh, onT
         ...(editor.op === 'extend' ? [
           { key: 'validity', label: '新有效期', type: 'choice' as const, required: true, options: [{ value: 'dated', label: '指定到期日' }, { value: 'permanent', label: '长期有效' }] },
           { key: 'expiresAt', label: '新到期日', type: 'date' as const, required: true, show: (v: FormValues) => v.validity !== 'permanent' },
-        ] : [{ key: 'amount', label: '回收金额（元）', type: 'number' as const, required: true, min: 0.01, step: '0.01' }]),
+        ] : [{ key: 'amount', label: '回收金额（元）', type: 'number' as const, required: true, min: 0.000001, step: '0.01' }]),
         { key: 'reason', label: '变更原因', type: 'textarea', required: true },
       ]} initial={editor.draft} submitLabel="预览变更影响" submitTone={editor.op === 'reclaim' ? 'danger' : 'primary'}
       onSubmit={handleSubmit} onClose={() => setEditor(null)} />}
@@ -338,19 +436,24 @@ export function ApplicationsPage({ data, page, space, onNavigate, onRefresh, onT
       fields={[
         ...(editor.reqKind === 'application_create' ? [
           { key: 'name', label: '应用名称', required: true },
+          { key: 'ownerId', label: '建议应用负责人', type: 'person' as const, personScope: 'owner' as const, multiplePeople: false },
+          { key: 'organizationId', label: '归属组织', type: 'select' as const, required: true, options: data.organizations.map(o => ({ value: o.id, label: organizationPath(data.organizations, o.id) })) },
           { key: 'billingMode', label: '计费模式', type: 'choice' as const, required: true, options: [{ value: 'accounting', label: '记账模式' }, { value: 'quota', label: '额度模式' }] },
         ] : []),
-        { key: 'amount', label: '申请金额（元）', type: 'number', required: true, min: 0.01, step: '0.01', show: v => !(editor.reqKind === 'application_create' && v.billingMode === 'accounting') && editor.reqKind !== 'application_extend' },
-        { key: 'expiresAt', label: '期望到期日', type: 'date', required: true, show: v => !(editor.reqKind === 'application_create' && v.billingMode === 'accounting') },
+        { key: 'amount', label: '申请金额（元）', type: 'number', required: true, min: 0.000001, step: '0.01', show: v => !(editor.reqKind === 'application_create' && v.billingMode === 'accounting') && editor.reqKind !== 'application_extend' },
+        { key: 'validity', label: '期望有效期', type: 'choice', required: true, show: v => !(editor.reqKind === 'application_create' && v.billingMode === 'accounting'), options: [{ value: 'dated', label: '指定到期日' }, { value: 'permanent', label: '长期有效' }] },
+        { key: 'expiresAt', label: '期望到期日', type: 'date', required: true, show: v => !(editor.reqKind === 'application_create' && v.billingMode === 'accounting') && v.validity !== 'permanent' },
         { key: 'scenario', label: '使用场景', required: true },
         { key: 'reason', label: '申请说明', type: 'textarea', required: true },
-      ]} initial={editor.draft} submitLabel="提交申请" onSubmit={handleSubmit} onClose={() => setEditor(null)} />}
+      ]} initial={editor.draft} submitLabel="预览并提交申请" onSubmit={handleSubmit} onClose={() => setEditor(null)} />}
 
     {secret && <Modal title="应用密钥已签发" subtitle="完整密钥仅显示这一次，请立即保存到业务系统的安全配置中。" icon="key" onClose={() => setSecret(null)} footer={<>
       <span className="foot-note">关闭后无法再次查看完整值。</span>
       <div className="foot-actions">
-        <button type="button" className="btn" onClick={() => { void navigator.clipboard?.writeText(secret.secret); onToast('已复制完整密钥。'); }}>复制密钥</button>
-        <button type="button" className="btn btn-primary" onClick={() => setSecret(null)}>我已保存</button>
+        <button type="button" className="btn" onClick={() => {
+          navigator.clipboard?.writeText(secret.secret).then(() => onToast('已复制完整密钥。')).catch(() => onToast('复制失败，请手动选中复制。'));
+        }}>复制密钥</button>
+        <button type="button" className="btn btn-primary" onClick={() => { const id = secret.key.id; setSecret(null); setKeyDetailModal({ keyId: id, guideOnly: true }); }}>我已保存，查看接入指引</button>
       </div>
     </>}>
       <code className="key-secret">{secret.secret}</code>
@@ -364,15 +467,21 @@ export function ApplicationsPage({ data, page, space, onNavigate, onRefresh, onT
       </section>
       <div className="notice is-warn">不要将密钥写入代码仓库或公开日志；怀疑泄露时请立即吊销并重新签发。</div>
     </Modal>}
+
+    {keyDetailModal && <KeyDetailsModal keyId={keyDetailModal.keyId} data={data} guideOnly={keyDetailModal.guideOnly} onClose={() => setKeyDetailModal(null)} onToast={onToast} />}
     {dialog}
   </>;
 }
 
-function ApplicationDetailView({ app, data, space, admin, canFund, onBack, onEdit, onIssueKey, onFund, onSwitchBilling, onKeyStatus, onQuotaChange }: {
+function ApplicationDetailView({ app, data, space, admin, canFund, activity, onBack, onEdit, onIssueKey, onInspectKey, onFund, onSwitchBilling, onKeyStatus, onQuotaChange, onOpenCall }: {
   app: Application; data: PlatformSnapshot; space: Space; admin: boolean; canFund: boolean;
-  onBack: () => void; onEdit: () => void; onIssueKey: () => void; onFund: () => void; onSwitchBilling: () => void;
+  activity?: ApplicationActivity;
+  onBack: () => void; onEdit: () => void; onIssueKey: () => void;
+  onInspectKey: (keyId: string, guideOnly?: boolean) => void;
+  onFund: () => void; onSwitchBilling: () => void;
   onKeyStatus: (key: Key, next: 'active' | 'disabled' | 'revoked') => void;
-  onQuotaChange: (batchId: string, op: 'extend' | 'reclaim') => void;
+  onQuotaChange: (batchId: string, op: 'extend' | 'reclaim', currentExpiresAt?: string) => void;
+  onOpenCall: (requestId: string) => void;
 }) {
   const [detail, setDetail] = useState<ApplicationDetail | null>(null);
   const [busy, setBusy] = useState(true);
@@ -401,6 +510,11 @@ function ApplicationDetailView({ app, data, space, admin, canFund, onBack, onEdi
   </div>;
 
   const activeKeys = detail.keys.filter(keyValid);
+  const expiringKeys = detail.keys.filter(keyExpiringSoon);
+  const readyModels = detail.models.filter(m => m.status === 'ready');
+  const hasFunds = accounting || detail.availableAmount > 0;
+  const hasSuccess = Boolean(activity?.lastSuccess || detail.calls.items.some(c => c.outcome === 'completed'));
+  const hasHistAccounting = !accounting && detail.accountingBalance !== 0;
 
   return <div className="stack">
     <div><button type="button" className="link-btn" onClick={onBack}>← 返回应用列表</button></div>
@@ -410,20 +524,55 @@ function ApplicationDetailView({ app, data, space, admin, canFund, onBack, onEdi
       actions={<>
         <Pill tone={app.active ? 'ok' : 'neutral'}>{app.active ? '已启用' : '已暂停'}</Pill>
         <button type="button" className="btn" disabled={busy} onClick={() => void load()}><Icon name="refresh" size={15} />刷新</button>
+        {activeKeys[0] && <button type="button" className="btn" onClick={() => onInspectKey(activeKeys[0].id, true)}>查看接入指引</button>}
         {admin && <button type="button" className="btn" onClick={onEdit}>编辑 / 交接</button>}
         {canManageKeys && app.active && <button type="button" className="btn btn-primary" onClick={onIssueKey}>签发应用密钥</button>}
       </>} />
 
+    {/* 4-step Onboarding Progress Journey */}
+    <ol className="journey-steps" aria-label="应用接入进度">
+      <li className={`journey-step ${app.active && readyModels.length > 0 ? 'is-done' : 'is-current'}`}>
+        <span className="journey-step-num">步骤 1</span>
+        <b>模型范围就绪</b>
+        <span className="cell-sub">{readyModels.length > 0 ? `${readyModels.length} 个模型可用` : '无就绪模型，请联系运营检查池'}</span>
+      </li>
+      <li className={`journey-step ${hasFunds ? 'is-done' : 'is-current'}`}>
+        <span className="journey-step-num">步骤 2</span>
+        <b>额度 / 记账就绪</b>
+        <span className="cell-sub">{accounting ? '记账模式已开启' : detail.availableAmount > 0 ? `余额 ${money(detail.availableAmount)}` : '余额不足，请补充或申请额度'}</span>
+      </li>
+      <li className={`journey-step ${activeKeys.length > 0 ? 'is-done' : 'is-current'}`}>
+        <span className="journey-step-num">步骤 3</span>
+        <b>签发应用密钥</b>
+        <span className="cell-sub">{activeKeys.length > 0 ? `已有 ${activeKeys.length} 把有效密钥` : '签发密钥后接入业务系统'}</span>
+      </li>
+      <li className={`journey-step ${hasSuccess ? 'is-done' : 'is-current'}`}>
+        <span className="journey-step-num">步骤 4</span>
+        <b>完成首笔调用</b>
+        <span className="cell-sub">{hasSuccess ? '已成功接通' : '用应用 Key 发起一次验证调用'}</span>
+      </li>
+    </ol>
+
+    {expiringKeys.length > 0 && <div className="notice is-warn" role="status">
+      有 {expiringKeys.length} 把应用密钥将在 7 天内到期（{expiringKeys.map(k => `${k.name} · ${date(k.expiresAt)}`).join('、')}），请提前签发新密钥并平滑切换。
+    </div>}
+    {hasHistAccounting && <div className="notice is-info">切换为额度模式前的历史记账余额 <b className="mono">{money(detail.accountingBalance)}</b> 单独保留用于对账，不影响当前额度批次。</div>}
+    {activity?.lastFailure && <div className="notice is-danger">
+      最近失败调用：<button type="button" className="link-btn mono" onClick={() => onOpenCall(activity.lastFailure!.requestId)}>{activity.lastFailure.requestId}</button>
+      （{dateTime(activity.lastFailure.completedAt)} · {activity.lastFailure.errorCode ?? activity.lastFailure.outcome}）
+    </div>}
+
     <StatStrip cells={[
       { label: accounting ? '记账余额' : '应用可用余额', value: money(accounting ? detail.accountingBalance : detail.availableAmount), note: accounting ? '0 元起用，可为负' : '有效批次合计' },
       { label: '有效密钥', value: integer(activeKeys.length), note: `累计 ${detail.keys.length} 把`, tone: !activeKeys.length ? 'alert' : undefined },
-      { label: '历史已结束调用', value: integer(detail.calls.summary.ended), note: `确认费用 ${money(detail.calls.summary.confirmedAmount)}` },
-      { label: '可用模型', value: integer(detail.models.filter(m => m.status === 'ready').length), note: detail.poolName },
+      { label: '历史已结束调用', value: integer(detail.calls.summary.ended), note: `待核对 ${detail.calls.summary.pendingReview} · 确认费用 ${money(detail.calls.summary.confirmedAmount)}` },
+      { label: '可用模型', value: integer(readyModels.length), note: detail.poolName },
     ]} />
 
     {(() => {
       const shownBatches = detail.batches.filter(b => Boolean(b.accounting) === accounting);
-      const hasBatchActions = !accounting && canFund && shownBatches.some(b => live(b) && (!b.expiresAt.startsWith('9999') || b.availableAmount > 0));
+      const canExtendAny = !accounting && (canFund || ownsApp);
+      const hasBatchActions = !accounting && shownBatches.some(b => live(b) && ((canExtendAny && !isPermanentExpiry(b.expiresAt)) || (canFund && b.availableAmount > 0)));
       return <section className="card">
         <div className="card-head">
           <h2>{accounting ? '记账账户与模式' : '应用额度批次'}</h2>
@@ -434,18 +583,30 @@ function ApplicationDetailView({ app, data, space, admin, canFund, onBack, onEdi
         </div>
         <div className="card-body tight">
           <div className="table-scroll"><table>
-            <thead><tr><th scope="col">批次</th><th scope="col" className="num">原始 / 余额</th><th scope="col" className="num">已消费</th><th scope="col">有效期</th>{hasBatchActions && <th scope="col" className="col-actions">操作</th>}</tr></thead>
-            <tbody>{shownBatches.map(b => <tr key={b.id}>
-              <td><code className="mono">{b.id.slice(0, 14)}</code></td>
-              <td className="num mono nowrap">{money(b.totalAmount)} / {money(b.availableAmount)}</td>
-              <td className="num mono nowrap">{money(detail.consumedByBatch[b.id] ?? 0)}</td>
-              <td className="mono nowrap">{b.accounting ? '长期记账' : b.expiresAt.startsWith('9999') ? '长期有效' : date(b.expiresAt)}</td>
-              {hasBatchActions && <td className="col-actions"><div className="row-actions" style={{ justifyContent: 'flex-end' }}>
-                {!accounting && live(b) && canFund && !b.expiresAt.startsWith('9999') && <button type="button" className="link-btn" onClick={() => onQuotaChange(b.id, 'extend')}>延期</button>}
-                {!accounting && live(b) && canFund && b.availableAmount > 0 && <button type="button" className="link-btn is-danger" onClick={() => onQuotaChange(b.id, 'reclaim')}>回收</button>}
-              </div></td>}
-            </tr>)}
-            {!shownBatches.length && <tr><td className="empty" colSpan={hasBatchActions ? 5 : 4}>还没有应用额度批次。</td></tr>}
+            <thead><tr>
+              <th scope="col">批次</th><th scope="col" className="num">原始 / 余额</th><th scope="col" className="num">已消费 / 预占待核对</th>
+              <th scope="col" className="num">已回收</th><th scope="col">有效期</th>{hasBatchActions && <th scope="col" className="col-actions">操作</th>}
+            </tr></thead>
+            <tbody>{shownBatches.map(b => {
+              const spentAmt = detail.consumedByBatch[b.id] ?? 0;
+              const holdAmt = Math.max(0, Number((b.totalAmount - b.availableAmount - spentAmt - (b.closedAmount ?? 0)).toFixed(6)));
+              return <tr key={b.id}>
+                <td><code className="mono">{b.id.slice(0, 14)}</code>{!live(b) && !b.accounting && <div className="cell-sub">{b.closedAt ? '已关闭' : '已到期'}</div>}</td>
+                <td className="num mono nowrap">{money(b.totalAmount)} / {money(b.availableAmount)}</td>
+                <td className="num mono nowrap">{money(spentAmt)} / {money(b.accounting ? 0 : holdAmt)}</td>
+                <td className="num mono nowrap">{money(b.closedAmount ?? 0)}</td>
+                <td className="mono nowrap">{b.accounting ? '长期记账' : date(b.expiresAt)}</td>
+                {hasBatchActions && <td className="col-actions"><div className="row-actions" style={{ justifyContent: 'flex-end' }}>
+                  {!accounting && live(b) && canExtendAny && !isPermanentExpiry(b.expiresAt) && (
+                    <button type="button" className="link-btn" onClick={() => onQuotaChange(b.id, 'extend', b.expiresAt)}>{canFund ? '延期' : '申请延期'}</button>
+                  )}
+                  {!accounting && live(b) && canFund && b.availableAmount > 0 && (
+                    <button type="button" className="link-btn is-danger" onClick={() => onQuotaChange(b.id, 'reclaim')}>回收</button>
+                  )}
+                </div></td>}
+              </tr>;
+            })}
+            {!shownBatches.length && <tr><td className="empty" colSpan={hasBatchActions ? 6 : 5}>还没有应用额度批次。</td></tr>}
             </tbody>
           </table></div>
         </div>
@@ -459,9 +620,13 @@ function ApplicationDetailView({ app, data, space, admin, canFund, onBack, onEdi
           <thead><tr><th scope="col">名称 / 脱敏</th><th scope="col">状态</th><th scope="col">到期</th><th scope="col" className="col-actions">操作</th></tr></thead>
           <tbody>{detail.keys.map(k => <tr key={k.id}>
             <td><div className="cell-main">{k.name}</div><div className="cell-sub mono">{k.masked}</div></td>
-            <td><Pill tone={k.status === 'revoked' ? 'bad' : keyValid(k) ? 'ok' : 'neutral'}>{k.status === 'revoked' ? '已吊销' : k.status === 'disabled' ? '已停用' : keyValid(k) ? '有效' : '已过期'}</Pill></td>
+            <td>
+              <Pill tone={k.status === 'revoked' ? 'bad' : keyValid(k) ? 'ok' : 'neutral'}>{k.status === 'revoked' ? '已吊销' : k.status === 'disabled' ? '已停用' : keyValid(k) ? '有效' : '已过期'}</Pill>
+              {keyExpiringSoon(k) && <div className="cell-sub"><Pill tone="warn">7 天内到期</Pill></div>}
+            </td>
             <td className="mono">{date(k.expiresAt)}</td>
             <td className="col-actions"><div className="row-actions" style={{ justifyContent: 'flex-end' }}>
+              <button type="button" className="link-btn" onClick={() => onInspectKey(k.id, false)}>详情与接入</button>
               {canManageKeys && k.status === 'active' && <button type="button" className="link-btn" onClick={() => onKeyStatus(k, 'disabled')}>停用</button>}
               {canManageKeys && k.status === 'disabled' && <button type="button" className="link-btn" onClick={() => onKeyStatus(k, 'active')}>恢复</button>}
               {canManageKeys && k.status !== 'revoked' && <button type="button" className="link-btn is-danger" onClick={() => onKeyStatus(k, 'revoked')}>吊销</button>}
@@ -477,7 +642,7 @@ function ApplicationDetailView({ app, data, space, admin, canFund, onBack, onEdi
         {detail.calls.items.length > 0 && <div className="table-scroll"><table>
           <thead><tr><th scope="col">请求编号</th><th scope="col">模型</th><th scope="col">结果</th><th scope="col" className="num">费用</th><th scope="col">时间</th></tr></thead>
           <tbody>{detail.calls.items.map(c => <tr key={c.requestId}>
-            <td className="mono">{c.requestId.slice(0, 22)}</td>
+            <td><button type="button" className="link-btn mono" onClick={() => onOpenCall(c.requestId)}>{c.requestId}</button></td>
             <td>{c.modelId}</td>
             <td><OutcomePill outcome={c.outcome} /></td>
             <td className="num mono">{c.billableState === 'confirmed' ? money(c.actualAmount) : labelBillable(c.billableState)}</td>
@@ -487,7 +652,7 @@ function ApplicationDetailView({ app, data, space, admin, canFund, onBack, onEdi
         {detail.history.length > 0 && <div className="table-scroll"><table>
           <thead><tr><th scope="col">时间</th><th scope="col">操作人</th><th scope="col">动作</th><th scope="col">说明</th></tr></thead>
           <tbody>{detail.history.map(h => <tr key={h.id}>
-            <td className="mono">{date(h.createdAt)}</td><td>{ownerName(h.actorId)}</td><td>{h.action}</td><td>{h.reason || '—'}</td>
+            <td className="mono">{date(h.createdAt)}</td><td>{ownerName(h.actorId)}</td><td>{auditActionLabel(h.action)}</td><td>{h.reason || '—'}</td>
           </tr>)}</tbody>
         </table></div>}
       </div>

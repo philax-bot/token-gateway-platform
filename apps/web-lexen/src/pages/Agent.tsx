@@ -32,7 +32,16 @@ export function AgentPage({ data, page, space, onNavigate, onRefresh, onToast }:
   const alive = useRef(true);
 
   const instance = view?.instance;
-  const ready = view?.enabled && instance?.status === 'running' && instance.key?.status === 'active';
+  const ready = Boolean(view?.enabled && instance?.status === 'running' && instance.key?.status === 'active');
+  const needsRecovery = Boolean(instance && (instance.status === 'failed' || (instance.status === 'running' && !ready)));
+
+  const statusText = busy
+    ? '处理中…'
+    : !instance
+      ? '未启动'
+      : needsRecovery
+        ? '需要恢复'
+        : (statuses[instance.status] ?? '待确认');
 
   async function load() {
     setLoading(true); setError('');
@@ -61,10 +70,20 @@ export function AgentPage({ data, page, space, onNavigate, onRefresh, onToast }:
       const next = await api<ManagedAgentView>(`${endpoint}/${path}`, { idempotencyKey: crypto.randomUUID() });
       if (alive.current) {
         setView(next);
-        onToast(action === 'stop' ? 'Agent 已停止，专用密钥已吊销。' : action === 'rotate-key' ? '专用密钥已轮换。' : 'Agent 已就绪。');
+        const msg = action === 'stop' ? 'Agent 已停止，专用密钥已吊销。' : action === 'rotate-key' ? '专用密钥已轮换并立即生效。' : 'Agent 已就绪。';
+        setNotice(msg);
+        onToast(msg);
       }
     } catch (cause) {
-      if (alive.current) setError(cause instanceof Error ? cause.message : '操作失败');
+      if (cause instanceof ApiError && [401, 403].includes(cause.status)) {
+        await onRefresh();
+      } else {
+        try {
+          const latest = await api<ManagedAgentView>(`${endpoint}/self`);
+          if (alive.current) setView(latest);
+        } catch { /* keep error visible */ }
+      }
+      if (alive.current) setError(cause instanceof Error ? cause.message : '操作失败，请核对最新实例状态后重试。');
     } finally {
       if (alive.current) { setBusy(false); setConfirm(null); }
     }
@@ -85,7 +104,15 @@ export function AgentPage({ data, page, space, onNavigate, onRefresh, onToast }:
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ text: input, ...(threadId ? { threadId } : {}) }),
       });
-      if (!res.ok) throw new Error(res.status === 409 ? 'Agent 状态已变化或任务仍在进行。' : '任务暂时无法发送，请稍后重试。');
+      if (!res.ok) {
+        if ([401, 403].includes(res.status)) await onRefresh();
+        let serverMsg = '';
+        try {
+          const body = await res.json() as { message?: string | string[] };
+          serverMsg = Array.isArray(body.message) ? body.message.join('；') : (body.message ?? '');
+        } catch { /* ignore non-JSON */ }
+        throw new Error(serverMsg || (res.status === 409 ? 'Agent 状态已变化或任务仍在进行。' : '任务暂时无法发送，请稍后重试。'));
+      }
       if (!res.body) throw new Error('响应流不可用');
       const reader = res.body.getReader(), decoder = new TextDecoder();
       let buffer = '';
@@ -125,17 +152,22 @@ export function AgentPage({ data, page, space, onNavigate, onRefresh, onToast }:
     <section className="card">
       <div className="card-head">
         <h2>实例状态</h2>
-        {view?.enabled && <Pill tone={ready ? 'ok' : 'warn'}>{busy ? '处理中…' : instance ? (statuses[instance.status] ?? '待确认') : '未启动'}</Pill>}
+        {view?.enabled && <Pill tone={ready ? 'ok' : needsRecovery ? 'bad' : 'warn'}>{statusText}</Pill>}
         {instance?.key && <span className="card-sub mono">专用密钥 {instance.key.masked}</span>}
       </div>
       <div className="card-body">
-        {loading && <p className="secondary">正在读取 Agent 实例状态…</p>}
+        {loading && <p className="secondary" role="status">正在读取 Agent 实例状态…</p>}
         {!loading && view && !view.enabled && <div className="notice is-warn">当前环境暂未开放在线 Agent，请联系平台管理员。</div>}
-        {!loading && view?.enabled && <div className="row">
-          {!ready && <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void change('ensure')}>{busy ? '启动中…' : instance ? '重新启动 Agent' : '启动 Agent'}</button>}
+        {!loading && needsRecovery && <div className="notice is-warn" style={{ marginBottom: 12 }} role="alert">
+          当前 Agent 实例状态异常或专用密钥已失效，请点击「恢复并重启 Agent」重新拉起实例并签发有效专用密钥。
+        </div>}
+        {!loading && view?.enabled && <div className="row" style={{ flexWrap: 'wrap' }}>
+          {!ready && <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void change('ensure')}>
+            {busy ? '启动中…' : needsRecovery ? '恢复并重启 Agent' : instance ? '重新启动 Agent' : '启动 Agent'}
+          </button>}
           {ready && <>
             <button type="button" className="btn btn-danger" disabled={busy || chatting} onClick={() => setConfirm('stop')}>停止 Agent</button>
-            <button type="button" className="btn" disabled={busy || chatting} onClick={() => setConfirm('rotate-key')}>轮换专用密钥</button>
+            <button type="button" className="btn btn-danger" disabled={busy || chatting} onClick={() => setConfirm('rotate-key')}>轮换专用密钥</button>
           </>}
           <button type="button" className="btn" onClick={() => onNavigate('quota')}>查看个人额度</button>
           <button type="button" className="btn" onClick={() => onNavigate('calls')}>查看调用记录</button>
@@ -149,10 +181,12 @@ export function AgentPage({ data, page, space, onNavigate, onRefresh, onToast }:
       <div className="card-head">
         <h2>当前会话</h2>
         <div className="card-actions">
-          <button type="button" className="btn btn-sm" disabled={chatting || !messages.length} onClick={() => { setThreadId(undefined); setMessages([]); setNotice('已开始新会话。'); }}>新建会话</button>
+          <button type="button" className="btn btn-sm" disabled={chatting || busy || !messages.length} onClick={() => {
+            setThreadId(undefined); setMessages([]); setError(''); setNotice('已开始新会话。');
+          }}>新建会话</button>
         </div>
       </div>
-      <div className="thread">
+      <div className="thread" aria-live="polite">
         {!messages.length && <EmptyState icon="bot" title="描述你的任务目标">Agent 会分步调用工具与模型，费用按个人额度实时结算。</EmptyState>}
         {messages.map((m, idx) => <div key={idx} className={`turn ${m.role === 'user' ? 'turn-user' : 'turn-assistant'}`}>
           <span className="turn-meta">{m.role === 'user' ? '你' : 'Agent'}</span>
@@ -160,12 +194,14 @@ export function AgentPage({ data, page, space, onNavigate, onRefresh, onToast }:
         </div>)}
       </div>
       <form className="composer" onSubmit={e => void send(e)}>
-        <textarea className="textarea" value={text} disabled={chatting} placeholder="描述任务内容（最多 16000 字）…"
+        <textarea className="textarea" aria-label="Agent 任务内容" required value={text} disabled={chatting || busy}
+          placeholder="描述任务内容（最多 16000 字）…"
           onChange={e => setText(e.target.value.slice(0, 16000))} />
         <div className="composer-side">
+          <span className="composer-hint">取消任务时，已产生的模型调用仍会按实际用量结算。</span>
           {chatting
             ? <button type="button" className="btn btn-danger" onClick={() => abort.current?.abort()}>取消任务</button>
-            : <button type="submit" className="btn btn-primary" disabled={!text.trim()}>发送任务</button>}
+            : <button type="submit" className="btn btn-primary" disabled={busy || !text.trim()}>发送任务</button>}
         </div>
       </form>
     </section>}
@@ -173,9 +209,15 @@ export function AgentPage({ data, page, space, onNavigate, onRefresh, onToast }:
     {confirm && <Modal title={confirm === 'stop' ? '停止在线 Agent' : '轮换专用密钥'} icon="shield" tone="danger" size="sm" onClose={() => !busy && setConfirm(null)}
       footer={<div className="foot-actions">
         <button type="button" className="btn" disabled={busy} onClick={() => setConfirm(null)}>返回</button>
-        <button type="button" className="btn btn-danger" disabled={busy} onClick={() => void change(confirm)}>{busy ? '处理中…' : '确认操作'}</button>
+        <button type="button" className="btn btn-danger" disabled={busy} onClick={() => void change(confirm)}>
+          {busy ? '处理中…' : confirm === 'stop' ? '确认停止' : '确认轮换'}
+        </button>
       </div>}>
-      <p>{confirm === 'stop' ? '停止后将吊销专用密钥，Agent 无法继续发起调用；重新启动时签发新密钥。' : '旧专用密钥立即失效并替换为新密钥。'}</p>
+      <div className="stack">
+        <p>{confirm === 'stop'
+          ? '停止后将吊销专用密钥，Agent 无法继续发起调用；历史调用记录与你的个人额度不会受影响，重新启动时将签发新密钥。'
+          : '旧专用密钥将立即失效并替换为新密钥。若轮换期间发生异常，可点击「恢复并重启 Agent」重新拉起并签发有效密钥。'}</p>
+      </div>
     </Modal>}
   </div>;
 

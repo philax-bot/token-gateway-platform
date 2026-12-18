@@ -12,7 +12,7 @@ import { dateTime, integer, labelPurpose, todayStamp } from '../format';
 
 const modes: Record<string, string> = { off: '关闭', observe: '仅记录', block: '拦截' };
 const categories: Record<string, string> = { phone: '疑似手机号', identity_card: '疑似身份证号', api_key: '疑似密钥', custom_word: '自定义禁用词' };
-const emptyFilters = { from: '', to: '', modelId: '', requestId: '', category: '', action: '' };
+const emptyFilters = { from: '', to: '', modelId: '', requestId: '', subjectId: '', category: '', action: '' };
 
 export function SafetyPage({ data, page, space, active, onNavigate, onRefresh, onToast }: {
   data: PlatformSnapshot; page: string; space: Space; active: boolean;
@@ -54,6 +54,7 @@ export function SafetyPage({ data, page, space, active, onNavigate, onRefresh, o
 
   const policy = report?.policy;
   const modelOptions = data.definitions.map(m => ({ value: m.modelId, label: `${m.name} · ${m.modelId}` }));
+  const modelName = (id: string) => data.definitions.find(d => d.modelId === id || d.id === id)?.name ?? id;
   const presetOptions = Object.entries(categories).filter(([v]) => v !== 'custom_word').map(([value, label]) => ({ value, label }));
   const filterCount = Object.values(filters).filter(Boolean).length;
 
@@ -63,6 +64,7 @@ export function SafetyPage({ data, page, space, active, onNavigate, onRefresh, o
     if (filters.category) q.category = filters.category as SafetyQuery['category'];
     if (filters.modelId) q.modelId = filters.modelId;
     if (filters.requestId.trim()) q.requestId = filters.requestId.trim();
+    if (filters.subjectId.trim()) q.subjectId = filters.subjectId.trim();
     if (filters.from) q.from = new Date(filters.from.replace(' ', 'T')).toISOString();
     if (filters.to) q.to = new Date(filters.to.replace(' ', 'T')).toISOString();
     setPrevCursors([]);
@@ -92,7 +94,7 @@ export function SafetyPage({ data, page, space, active, onNavigate, onRefresh, o
   const subjectName = (id: string) => data.members.find(m => m.id === id)?.name ?? data.applications.find(a => a.id === id)?.name ?? id;
 
   const content = <div className="stack">
-    <PageHead icon="shield" title="安全围栏" sub="企业统一的输入规则、仅记录与拦截，以及不含正文的安全命中事件。"
+    <PageHead icon="shield" title="安全围栏" sub="企业统一的输入规则（检查用户输入、历史消息与工具参数），不保存正文内容。"
       meta={<div className="page-meta"><span className="meta-dot" aria-hidden="true" />运营空间<span className="meta-right">{todayStamp()}</span></div>}
       actions={<>
         {canWrite && modelOptions.length > 0 && <button type="button" className="btn" onClick={() => setTrying({ modelId: policy?.modelIds?.[0] ?? modelOptions[0]?.value ?? '', text: '' })}>规则试测</button>}
@@ -103,22 +105,28 @@ export function SafetyPage({ data, page, space, active, onNavigate, onRefresh, o
       </>} />
 
     {error && <div className="notice is-danger" role="alert">{error}<button type="button" className="link-btn" onClick={() => setTick(t => t + 1)}>重试</button></div>}
+    {policy?.mode === 'off' && <div className="notice is-warn" role="status">
+      当前未启用输入防护。配置规则并选择「仅记录」或「拦截」后生效（当前仍可使用「规则试测」验证已保存规则）。
+    </div>}
+    {!modelOptions.length && <div className="notice is-warn">请先在「模型登记」配置至少一个逻辑模型，再执行规则试测。</div>}
 
     {policy && <section className="card">
       <div className="card-head">
         <h2>输入安全策略</h2>
         <Pill tone={policy.mode === 'block' ? 'ok' : policy.mode === 'observe' ? 'info' : 'warn'}>{modes[policy.mode]}</Pill>
-        <span className="card-sub">版本 v{policy.version} · 仅检查输入，不保存正文</span>
+        <span className="card-sub">版本 v{policy.version} · 仅检查输入（单次试测上限 16,384 字符），不保存正文</span>
       </div>
       <div className="card-body">
         <dl className="kv-grid">
-          <div><dt>模型范围</dt><dd>{policy.modelIds === null ? '全部模型' : policy.modelIds.join('、')}</dd></div>
+          <div><dt>模型范围</dt><dd>{policy.modelIds === null ? '全部模型（含后续新增）' : policy.modelIds.map(modelName).join('、')}</dd></div>
           <div><dt>预置格式规则</dt><dd>{policy.presets.map(p => categories[p]).join('、') || '未启用'}</dd></div>
           <div><dt>自定义禁用词</dt><dd className="mono">{policy.words.length} 条</dd></div>
           <div><dt>最近修改</dt><dd className="mono">{policy.updatedAt ? dateTime(policy.updatedAt) : '尚未配置'}</dd></div>
         </dl>
         {trialResult && <div className={`notice ${trialResult.matches.length ? 'is-warn' : 'is-ok'}`} style={{ marginTop: 12 }} role="status">
-          试测结果：{trialResult.error ? '文本超出检测边界' : trialResult.matches.length ? `命中 ${trialResult.matches.length} 条（${[...new Set(trialResult.matches.map(m => categories[m.category]))].join('、')}）` : '未命中已保存规则'}（不调用模型，不扣费）
+          试测结果：{trialResult.error ? '文本超出检测边界（上限 16,384 字符）' : trialResult.matches.length
+            ? `命中 ${trialResult.matches.length} 条（${[...new Set(trialResult.matches.map(m => `${categories[m.category] ?? m.category} [${m.ruleId}]`))].join('、')}）`
+            : '未命中已保存规则'}（不调用模型，不扣费）
         </div>}
       </div>
     </section>}
@@ -136,45 +144,50 @@ export function SafetyPage({ data, page, space, active, onNavigate, onRefresh, o
           <span className="card-sub">不含正文与规则试测结果</span>
           <div className="card-actions"><button type="button" className="btn btn-sm" disabled={busy} onClick={() => setTick(t => t + 1)}><Icon name="refresh" size={14} />刷新</button></div>
         </div>
-        <div className="filter-bar">
-          <label className="field"><span className="label">处理结果</span>
+        <form className="filter-bar" onSubmit={e => { e.preventDefault(); applySearch(); }}>
+          <div className="field"><span className="label">处理结果</span>
             <Select value={filters.action} onChange={value => setFilters(f => ({ ...f, action: value }))} options={[
               { value: '', label: '全部结果' },
               { value: 'block', label: '拦截' },
               { value: 'observe', label: '仅记录' },
-            ]} /></label>
-          <label className="field"><span className="label">命中类别</span>
+            ]} /></div>
+          <div className="field"><span className="label">命中类别</span>
             <Select value={filters.category} onChange={value => setFilters(f => ({ ...f, category: value }))} options={[
               { value: '', label: '全部类别' },
               ...Object.entries(categories).map(([v, l]) => ({ value: v, label: l })),
-            ]} /></label>
-          <label className="field"><span className="label">模型</span>
+            ]} /></div>
+          <div className="field"><span className="label">模型</span>
             <Select value={filters.modelId} onChange={value => setFilters(f => ({ ...f, modelId: value }))} options={[
               { value: '', label: '全部模型' },
               ...modelOptions,
-            ]} /></label>
+            ]} /></div>
           <label className="field"><span className="label">请求编号</span>
             <input className="input" value={filters.requestId} placeholder="精确匹配" onChange={e => setFilters(f => ({ ...f, requestId: e.target.value }))} /></label>
-          <label className="field"><span className="label">开始时间</span>
-            <DateField id="safety-from" mode="datetime" value={filters.from} onChange={v => setFilters(f => ({ ...f, from: v }))} compact /></label>
-          <label className="field"><span className="label">截止时间</span>
-            <DateField id="safety-to" mode="datetime" value={filters.to} onChange={v => setFilters(f => ({ ...f, to: v }))} compact /></label>
+          <label className="field"><span className="label">主体编号</span>
+            <input className="input" value={filters.subjectId} placeholder="成员或应用 ID" onChange={e => setFilters(f => ({ ...f, subjectId: e.target.value }))} /></label>
+          <div className="field"><span className="label">开始时间</span>
+            <DateField id="safety-from" mode="datetime" value={filters.from} onChange={v => setFilters(f => ({ ...f, from: v }))} compact /></div>
+          <div className="field"><span className="label">截止时间</span>
+            <DateField id="safety-to" mode="datetime" value={filters.to} onChange={v => setFilters(f => ({ ...f, to: v }))} compact /></div>
           <div className="filter-bar-foot">
             <span>{filterCount ? `已设置 ${filterCount} 项条件` : '显示全部命中事件'}</span>
             <span className="grow" />
             <button type="button" className="btn btn-sm" disabled={!filterCount} onClick={() => { setFilters(emptyFilters); setPrevCursors([]); setQuery({}); }}>清除筛选</button>
-            <button type="button" className="btn btn-sm" disabled={busy} onClick={applySearch}>查询</button>
+            <button type="submit" className="btn btn-sm btn-primary" disabled={busy}>查询</button>
           </div>
-        </div>
+        </form>
         <div className="card-body tight">
           {report.items.length ? <div className="table-scroll"><table>
-            <thead><tr><th scope="col">时间 / 请求编号</th><th scope="col">主体 / 用途</th><th scope="col">模型</th><th scope="col">结果</th><th scope="col">命中类别</th><th scope="col">版本</th></tr></thead>
+            <thead><tr><th scope="col">时间 / 请求编号</th><th scope="col">主体 / 用途</th><th scope="col">模型</th><th scope="col">结果</th><th scope="col">命中类别 / 规则编号</th><th scope="col">版本</th></tr></thead>
             <tbody>{report.items.map(e => <tr key={`${e.requestId}-${e.createdAt}`}>
               <td><div className="mono">{dateTime(e.createdAt)}</div><div className="cell-sub mono">{e.requestId}</div></td>
-              <td><div className="cell-main">{subjectName(e.subjectId)}</div><div className="cell-sub">{labelPurpose(e.purpose)}</div></td>
-              <td>{data.definitions.find(d => d.modelId === e.modelId)?.name ?? e.modelId}</td>
+              <td><div className="cell-main">{subjectName(e.subjectId)}</div><div className="cell-sub">{labelPurpose(e.purpose)} · <span className="mono">{e.subjectId}</span></div></td>
+              <td>{modelName(e.modelId)}</td>
               <td><Pill tone={e.action === 'block' ? 'bad' : 'warn'}>{e.action === 'block' ? '已拦截' : '仅记录'}</Pill></td>
-              <td>{[...new Set(e.matches.map(m => categories[m.category] ?? m.category))].join('、')}</td>
+              <td>
+                <div>{[...new Set(e.matches.map(m => categories[m.category] ?? m.category))].join('、')}</div>
+                <div className="cell-sub mono">{e.matches.map(m => m.ruleId).join('、') || '—'}</div>
+              </td>
               <td className="mono">v{e.policyVersion}</td>
             </tr>)}</tbody>
           </table></div> : <p className="empty-note">{filterCount ? '没有符合筛选条件的安全事件。' : '尚无命中事件。'}</p>}
@@ -213,6 +226,7 @@ export function SafetyPage({ data, page, space, active, onNavigate, onRefresh, o
       ]} initial={editing} submitLabel="预览策略影响" onSubmit={savePolicy} onClose={() => setEditing(null)} />}
 
     {trying && <EditorDialog title="试测已保存的安全规则" wide
+      subtitle="策略处于关闭状态时也可试测已保存规则；单次文本上限 16,384 字符。"
       fields={[
         { key: 'modelId', label: '测试模型', type: 'select', required: true, options: modelOptions },
         { key: 'text', label: '合成测试文本', type: 'textarea', required: true, help: '请勿填写真实隐私或真实密钥。试测不调用模型、不扣费。' },

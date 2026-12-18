@@ -72,3 +72,19 @@ code, kbd, samp { font-family: var(--mono); font-size: .92em; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+@media (pointer: coarse) {
+  .btn, .input, .select, .select-trigger, .date-trigger, .ms-trigger, .person-trigger {
+    min-height: 44px;
+  }
+  .icon-btn { min-width: 40px; min-height: 40px; }
+}

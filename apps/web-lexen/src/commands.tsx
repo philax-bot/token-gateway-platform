@@ -1,14 +1,14 @@
 import { useState, type ReactNode } from 'react';
 import {
-  MODEL_KINDS, ROUTING_STRATEGIES, modelProviders,
-  type EntitlementMigrationPreview, type GuardrailPolicy, type PlatformCommand, type PlatformSnapshot,
+  MODEL_KINDS, ROLE_LABELS, ROUTING_STRATEGIES, modelProviders,
+  type EntitlementMigrationPreview, type GuardrailPolicy, type OrganizationChangeImpact,
+  type PlatformCommand, type PlatformSnapshot, type PoolCapacityImpact, type RetentionCounts,
 } from '@ai-gateway/contracts';
 import { executeCommand, previewCommand, type Preview } from './api';
 import { date, dateTime, integer, money } from './format';
 import { Modal, Pill, StatStrip } from './ui';
 
-interface RetentionCounts { notifications: number; alertEvents: number; collectorAlerts: number; sessions: number }
-interface RetentionReport { cutoff: string; checkedAt: string; eligible: RetentionCounts }
+interface RetentionPreviewReport { cutoff: string; checkedAt: string; eligible: RetentionCounts }
 
 interface Pending {
   command: PlatformCommand;
@@ -78,6 +78,9 @@ export function useCommands({ data, refresh, notify }: {
         : '')
     : '';
 
+  const hasAutoGrants = Array.isArray(pending?.preview.impact.automaticGrants) && (pending!.preview.impact.automaticGrants as unknown[]).length > 0;
+  const confirmLabel = busy ? '正在执行…' : pending?.danger ? '确认执行此操作' : hasAutoGrants ? '确认调整并发放' : '确认执行';
+
   const dialog = pending
     ? <Modal
       title={`确认影响 · ${actionTitle}`}
@@ -92,7 +95,7 @@ export function useCommands({ data, refresh, notify }: {
           <button type="button" className="btn" onClick={cancel} disabled={busy}>返回修改</button>
           <button type="button" className={`btn ${pending.danger ? 'btn-danger' : 'btn-primary'}`}
             onClick={() => void confirm()} disabled={busy || Boolean(migrationBlocked)} title={migrationBlocked || undefined}>
-            {busy ? '正在执行…' : pending.danger ? '确认执行此操作' : '确认执行'}
+            {confirmLabel}
           </button>
         </div>
       </>}>
@@ -116,10 +119,15 @@ const COMMAND_TITLES: Record<string, string> = {
   'key.status': '调整密钥状态',
   'keys.status': '批量调整密钥状态',
   'save.member': '保存成员信息',
+  'import.members': '批量导入成员',
   'save.organization': '保存组织架构',
   'save.plan': '保存开通方案',
   'entitlements.migrate': '迁移存量权益版本',
-  'distribution.execute': '为人员开通',
+  'entitlement.stop': '停止未来周期发放',
+  'periodic.run': '检查并执行周期发放',
+  'distribution.execute': '为人员开通 / 追加额度',
+  'save.rule': '保存自动开通规则',
+  'auto.apply': '应用自动开通规则到现有成员',
   'approval.decide': '审批处理',
   'approval.execute': '执行已批准事项',
   'approval.close': '关闭未生效申请',
@@ -142,21 +150,21 @@ const COMMAND_TITLES: Record<string, string> = {
   'save.definition': '保存模型登记',
   'save.provider': '保存供应商',
   'delete.provider': '删除 / 恢复供应商',
-  'provider.delete': '删除 / 恢复供应商',
   'credential.save': '维护上游凭据',
   'save.service': '保存模型服务',
   'pricing.update': '更新模型计价',
   'save.pool': '保存模型池',
   'save.shared-capacity': '保存共享容量池',
-  'save.rule': '保存自动开通规则',
   'guardrail.update': '更新输入安全策略',
   'settings.update': '更新企业设置',
   'settings.retention': '更新数据保留策略',
   'retention.run': '清理过期运行记录',
   'usage.reconcile': '核对并结算调用费用',
-  'review.resolve': '核对并结算调用费用',
-  'monitoring.rule.save': '保存监控规则',
-  'monitoring.channel.save': '保存告警渠道',
+  'save.alert-rule': '保存告警规则',
+  'alert.ack': '知晓并确认告警',
+  'alert.silence': '静默 / 恢复告警通知',
+  'notification.channel.save': '保存告警通知接收端',
+  'notification.delivery.retry': '重试通知投递',
 };
 
 const FIELD_LABELS: Record<string, string> = {
@@ -188,6 +196,7 @@ const FIELD_LABELS: Record<string, string> = {
 };
 
 const ENUM_LABELS: Record<string, string> = {
+  ...ROLE_LABELS,
   personal: '个人日常办公', project: '项目成员', application: '独立应用',
   employee: '企业员工', contractor: '外部协作',
   monthly: '每月发放', once: '一次性发放',
@@ -201,10 +210,6 @@ const ENUM_LABELS: Record<string, string> = {
   confirm_usage: '按确认用量结算', release_hold: '确认不计费并释放预占',
   keep: '保留现有密钥', revoke: '交接时吊销旧密钥',
   openai: 'OpenAI 兼容', cohere: 'Cohere', xai: 'xAI', volcengine: '火山引擎',
-  employee_member: '普通成员',
-  org_admin: '组织管理员', finance_admin: '财务管理员', security_admin: '安全管理员',
-  model_admin: '模型管理员', ops_admin: '运营管理员', super_admin: '超级管理员',
-  project_manager: '项目经理', auditor: '审计查看',
   phone: '疑似手机号', identity_card: '疑似身份证号', api_key: '疑似密钥', custom_word: '自定义禁用词',
   ...MODEL_KINDS,
   ...ROUTING_STRATEGIES,
@@ -354,8 +359,8 @@ function renderFieldValue(key: string, value: unknown, data?: PlatformSnapshot):
 function RetentionStrip({ counts }: { counts: RetentionCounts }) {
   return <StatStrip inCard cells={[
     { label: '过期通知', value: integer(counts.notifications) },
-    { label: '已恢复告警', value: integer(counts.alertEvents) },
-    { label: '采集告警', value: integer(counts.collectorAlerts) },
+    { label: '已恢复告警', value: integer(counts.alerts) },
+    { label: '采集告警', value: integer(counts.collectionAlerts) },
     { label: '过期会话', value: integer(counts.sessions) },
   ]} />;
 }
@@ -436,12 +441,13 @@ export function ImpactView({ command, impact, data, danger }: {
         {changes.map(c => <div key={c.label}><dt>{c.label}</dt><dd>{c.before} → <b>{c.after}</b></dd></div>)}
       </dl>
     </section>);
+    blocks.push(<div className="notice" key="settingsNote">默认模型池仅影响后续新建方案/项目/应用的默认推荐；默认使用保护会立即作用于采用“继承企业默认保护”的对象；并发保存时预览失效需重新核对。</div>);
   }
 
   // 5. 数据保留与清理
   if (impact.retention) {
-    const report = impact.retention as RetentionReport;
-    const total = report.eligible.notifications + report.eligible.alertEvents + report.eligible.collectorAlerts + report.eligible.sessions;
+    const report = impact.retention as RetentionPreviewReport;
+    const total = (report.eligible.notifications ?? 0) + (report.eligible.alerts ?? 0) + (report.eligible.collectionAlerts ?? 0) + (report.eligible.sessions ?? 0);
     blocks.push(<section className="detail-group" key="retention">
       <div className="detail-head">拟清理运行辅助记录（共 {integer(total)} 条）</div>
       <RetentionStrip counts={report.eligible} />
@@ -463,6 +469,122 @@ export function ImpactView({ command, impact, data, danger }: {
         {!!p.reason && <div><dt>调整原因</dt><dd>{String(p.reason)}</dd></div>}
       </dl>
       <RetentionStrip counts={policy.eligible} />
+    </section>);
+    blocks.push(<div className="notice" key="retPolicyNote">
+      {policy.after.automatic
+        ? '保存后仅更新策略，不立即删除记录；系统将在每日低峰自动清理满足过期条件的运行辅助记录。'
+        : '保存后停止自动清理，仅在运营手动执行清理时删除过期记录。'}
+    </div>);
+  }
+
+  // 5b. 组织架构调整影响
+  if (impact.organizationChange) {
+    const change = impact.organizationChange as OrganizationChangeImpact;
+    const blocked = change.members.filter(m => m.beforeAccess && !m.afterAccess);
+    const restored = change.members.filter(m => !m.beforeAccess && m.afterAccess);
+    blocks.push(<section className="detail-group" key="orgChange">
+      <div className="detail-head">{change.name} · 组织调整影响</div>
+      <dl className="detail-list">
+        <div><dt>上级组织</dt><dd>{change.beforeActive === null ? '新建' : change.beforeParent ?? '无（企业根组织）'} → <b>{change.afterParent ?? '无（企业根组织）'}</b></dd></div>
+        <div><dt>组织状态</dt><dd>{change.beforeActive === null ? '新建' : change.beforeActive ? '启用' : '停用'} → <b>{change.afterActive ? '启用' : '停用'}</b></dd></div>
+        <div><dt>涉及范围</dt><dd>本组织及全部下级：<b>{change.organizations.length}</b> 个组织、<b>{change.members.length}</b> 名成员、<b>{change.personalKeyCount}</b> 把个人/项目密钥</dd></div>
+      </dl>
+    </section>);
+    if (blocked.length > 0) {
+      blocks.push(<div className="notice is-warn" key="orgBlocked">{blocked.length} 名成员将不能登录或发起新的个人、项目调用。已准入请求继续按原来源结算。</div>);
+    }
+    if (restored.length > 0) {
+      blocks.push(<div className="notice is-ok" key="orgRestored">{restored.length} 名成员恢复账号访问，实际调用仍受各自有效权益、余额和密钥状态限制。</div>);
+    }
+    blocks.push(<div className="notice" key="orgRematch">
+      {change.rematches ? '保存时重新匹配范围内成员的自动开通规则，新增发放和周期变化见下方。' : '本次不改变组织归属或状态，不触发自动开通。'}
+      成员归属、下级组织自身的启用状态、已发资金批次和到期日保留。
+    </div>);
+    if (change.members.length > 0) {
+      blocks.push(<details className="disclosure" key="orgMembers">
+        <summary>查看受影响人员及访问变化（{change.members.length} 人）</summary>
+        <div className="table-scroll"><table>
+          <thead><tr><th>成员</th><th>主要组织</th><th>当前访问</th><th>保存后访问</th></tr></thead>
+          <tbody>{change.members.map(m => <tr key={m.id}>
+            <td>{m.name}</td>
+            <td>{m.organizationName}</td>
+            <td><Pill tone={m.beforeAccess ? 'ok' : 'neutral'}>{m.beforeAccess ? '可访问' : '已受限'}</Pill></td>
+            <td><Pill tone={m.afterAccess ? 'ok' : 'warn'}>{m.afterAccess ? '可访问' : '受限（组织、成员或有效期）'}</Pill></td>
+          </tr>)}</tbody>
+        </table></div>
+      </details>);
+    }
+    if (change.projects.length > 0 || change.applications.length > 0) {
+      blocks.push(<details className="disclosure" open={blocked.length > 0 || undefined} key="orgObjects">
+        <summary>关联项目经理与应用负责人（{change.projects.length + change.applications.length} 项）</summary>
+        <div className="table-scroll"><table>
+          <thead><tr><th>类型</th><th>业务对象</th><th>负责人</th></tr></thead>
+          <tbody>
+            {change.projects.map(pr => <tr key={`p-${pr.id}`}><td>项目</td><td>{pr.name}</td><td>{pr.managerName}</td></tr>)}
+            {change.applications.map(ap => <tr key={`a-${ap.id}`}><td>应用</td><td>{ap.name}</td><td>{ap.ownerName}</td></tr>)}
+          </tbody>
+        </table></div>
+        <div className="detail-subnote">业务对象保留。负责人失去访问后由运营交接；应用密钥仍按应用自身状态和有效期核对，不因负责人所在组织停用而自动吊销。</div>
+      </details>);
+    }
+  }
+
+  // 5c. 自动开通规则匹配 / 触发发放
+  if (Array.isArray(impact.automaticGrants) && impact.automaticGrants.length > 0) {
+    const grants = impact.automaticGrants as { memberId: string; memberName?: string; planName: string; ruleName?: string; amount: number; expiresAt: string }[];
+    blocks.push(<section className="detail-group" key="autoGrants">
+      <div className="detail-head">将触发自动开通发放（{grants.length} 项）</div>
+      <div className="table-scroll"><table>
+        <thead><tr><th>成员</th><th>规则 / 方案</th><th className="num">新增金额</th><th>到期时间</th></tr></thead>
+        <tbody>{grants.map((g, i) => <tr key={`${g.memberId}-${i}`}>
+          <td>{g.memberName ?? memberName(data, g.memberId)}</td>
+          <td>{g.ruleName ? `${g.ruleName} · ` : ''}{g.planName}</td>
+          <td className="num mono">{money(g.amount)}</td>
+          <td className="mono">{date(g.expiresAt)}</td>
+        </tr>)}</tbody>
+      </table></div>
+    </section>);
+  }
+  if (impact.ruleApplication && typeof impact.ruleApplication === 'object') {
+    const app = impact.ruleApplication as { ruleName?: string; planName?: string; grantCount?: number; skippedCount?: number; totalAmount?: number };
+    blocks.push(<StatStrip key="ruleApplyStats" inCard cells={[
+      { label: '规则 / 方案', value: app.ruleName ?? app.planName ?? '自动开通', isText: true },
+      { label: '拟开通人数', value: `${integer(app.grantCount ?? 0)} 人` },
+      { label: '已跳过', value: `${integer(app.skippedCount ?? 0)} 人` },
+      { label: '拟发放总额', value: money(app.totalAmount ?? 0) },
+    ]} />);
+  }
+
+  // 5d. 服务共享容量迁移
+  if (impact.sharedCapacityMove && typeof impact.sharedCapacityMove === 'object') {
+    const move = impact.sharedCapacityMove as { before: string; after: string; appliesTo?: string; existingHold?: string };
+    blocks.push(<section className="detail-group" key="sharedCapMove">
+      <div className="detail-head">共享容量归属变更</div>
+      <dl className="detail-list">
+        <div><dt>共享容量变更</dt><dd>{move.before} → <b>{move.after}</b></dd></div>
+        {move.appliesTo && <div><dt>生效范围</dt><dd>{move.appliesTo}</dd></div>}
+        {move.existingHold && <div><dt>已准入请求</dt><dd>{move.existingHold}</dd></div>}
+      </dl>
+    </section>);
+  }
+
+  // 5e. 模型池容量保证变更
+  if (Array.isArray(impact.poolCapacities) && impact.poolCapacities.length > 0) {
+    const metricLabels: Record<string, string> = { rpm: 'RPM', tpm: 'TPM', concurrency: '并发' };
+    const capRows = impact.poolCapacities as PoolCapacityImpact[];
+    blocks.push(<section className="detail-group" key="poolCapacities">
+      <div className="detail-head">模型池容量保证变更（{capRows.length} 个来源）</div>
+      {capRows.map(row => <div className="sub-card" key={row.key}>
+        <div className="cell-main">{row.name}</div>
+        <div className="cell-sub">本池策略：{row.before} → <b>{row.after}</b>{row.effectiveFrom ? ` · 生效时间 ${dateTime(row.effectiveFrom)}` : ''}</div>
+        {row.metrics.length > 0 && <dl className="detail-list">
+          {row.metrics.map(m => <div key={m.metric}>
+            <dt>{metricLabels[m.metric] ?? m.metric}</dt>
+            <dd className="mono">总量 {integer(m.total)} · 保证合计 {integer(m.reserved)} · 可争用 {integer(m.contendable)}</dd>
+          </div>)}
+        </dl>}
+        {row.note && <div className="cell-sub">{row.note}</div>}
+      </div>)}
     </section>);
   }
 
@@ -580,7 +702,14 @@ export function ImpactView({ command, impact, data, danger }: {
     </section>);
   }
   if (impact.objectChange) {
-    const c = impact.objectChange as { beforeOwner: string; afterOwner: string; ownerChanged: boolean; beforeState: string; afterState: string; keys: { name: string; masked: string; status: string }[]; modelChange: boolean; beforeModels: string[]; afterModels: string[] };
+    const c = impact.objectChange as {
+      beforeOwner: string; afterOwner: string; ownerChanged: boolean;
+      beforeState: string; afterState: string;
+      keys: { name: string; masked: string; status: string }[];
+      handoffKeys?: string;
+      pendingApprovals?: number;
+      modelChange: boolean; beforeModels: string[]; afterModels: string[];
+    };
     blocks.push(<section className="detail-group" key="objectChange">
       <div className="detail-head">对象变更影响</div>
       <dl className="detail-list">
@@ -590,6 +719,19 @@ export function ImpactView({ command, impact, data, danger }: {
         {c.keys.length > 0 && <div><dt>关联密钥</dt><dd>{c.keys.map(k => `${k.name}（${k.masked}）`).join('、')}</dd></div>}
       </dl>
     </section>);
+    if (c.ownerChanged && c.keys.length > 0) {
+      const revoke = p.handoffKeys === 'revoke' || c.handoffKeys === 'revoke';
+      blocks.push(<div className={`notice ${revoke ? 'is-danger' : 'is-warn'}`} key="handoffWarn">
+        {revoke
+          ? `负责人交接时将同时吊销 ${c.keys.length} 把关联应用密钥，吊销后不可恢复，接入方需使用新密钥重新配置。`
+          : `负责人交接后，现有 ${c.keys.length} 把应用密钥保持有效并转由新负责人管理。`}
+      </div>);
+    }
+    if (typeof c.pendingApprovals === 'number' && c.pendingApprovals > 0) {
+      blocks.push(<div className="notice is-warn" key="pendingAppWarn">
+        当前还有 {c.pendingApprovals} 项关联待处理申请，负责人或状态变化后请一并核对审批处理人。
+      </div>);
+    }
   }
   if (Array.isArray(impact.servicePricing) && impact.servicePricing.length > 0) {
     const rows = impact.servicePricing as {
@@ -660,16 +802,29 @@ export function ImpactView({ command, impact, data, danger }: {
     </section>);
   }
   if (impact.approvalBefore && impact.approvalAfter) {
-    const before = impact.approvalBefore as { approvedAmount: number; approvedExpiresAt: string; approverId: string };
+    const before = impact.approvalBefore as { approvedAmount?: number; approvedExpiresAt?: string; approverId?: string; execution?: Record<string, unknown> };
     const after = impact.approvalAfter as typeof before;
+    const execText = (ex?: Record<string, unknown>) => {
+      if (!ex) return '—';
+      const parts: string[] = [];
+      if (typeof ex.planId === 'string' && ex.planId) parts.push(`方案：${planName(data, ex.planId)}`);
+      if (typeof ex.managerId === 'string' && ex.managerId) parts.push(`经理：${memberName(data, ex.managerId)}`);
+      if (typeof ex.sourceBatchId === 'string' && ex.sourceBatchId) parts.push(`来源批次：${ex.sourceBatchId.slice(0, 12)}`);
+      if (ex.range && typeof ex.range === 'object') {
+        const r = ex.range as { poolId?: string; mode?: string; definitionIds?: string[] };
+        parts.push(`模型范围：${poolName(data, String(r.poolId ?? ''))} · ${r.mode === 'specific' ? `指定 ${(r.definitionIds ?? []).length} 个模型` : '跟随池开放模型'}`);
+      }
+      return parts.join('；') || '—';
+    };
     blocks.push(<section className="detail-group" key="approvalRepair">
       <div className="detail-head">修正前后对比</div>
       <div className="table-scroll"><table>
         <thead><tr><th>修正项</th><th>原批准值</th><th>修正后</th></tr></thead>
         <tbody>
-          <tr><td>批准金额</td><td className="mono">{money(before.approvedAmount)}</td><td className="mono"><b>{money(after.approvedAmount)}</b></td></tr>
-          <tr><td>批准到期日</td><td className="mono">{date(before.approvedExpiresAt)}</td><td className="mono"><b>{date(after.approvedExpiresAt)}</b></td></tr>
-          <tr><td>批准人</td><td>{memberName(data, before.approverId)}</td><td>{memberName(data, after.approverId)}</td></tr>
+          {before.approvedAmount !== undefined && <tr><td>批准金额</td><td className="mono">{money(before.approvedAmount)}</td><td className="mono"><b>{money(after.approvedAmount)}</b></td></tr>}
+          {before.approvedExpiresAt !== undefined && <tr><td>批准到期日</td><td className="mono">{date(before.approvedExpiresAt)}</td><td className="mono"><b>{date(after.approvedExpiresAt)}</b></td></tr>}
+          {before.approverId && <tr><td>批准人</td><td>{memberName(data, before.approverId)}</td><td>{memberName(data, after.approverId ?? '')}</td></tr>}
+          {(before.execution || after.execution) && <tr><td>执行参数</td><td>{execText(before.execution)}</td><td><b>{execText(after.execution)}</b></td></tr>}
         </tbody>
       </table></div>
     </section>);
@@ -772,7 +927,8 @@ export function ImpactView({ command, impact, data, danger }: {
 
   // 9. 通用「将要写入」可读卡片（当没有被专属卡片完全覆盖时，如 save.plan / save.member / save.definition / save.provider / save.service / save.pool / save.project / save.application）
   const hasDedicatedOnly = Boolean(
-    impact.sharedCapacity || impact.retention || impact.retentionPolicy || Array.isArray(impact.keyChanges)
+    impact.sharedCapacity || impact.retention || impact.retentionPolicy || impact.organizationChange
+    || Array.isArray(impact.keyChanges)
     || Array.isArray(impact.members) || impact.projectClosing || impact.entitlementMigration
     || command.type === 'key.issue'
     || command.type === 'guardrail.update' || command.type === 'settings.update'
