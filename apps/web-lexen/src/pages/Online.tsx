@@ -3,9 +3,10 @@ import type { PlatformSnapshot } from '@ai-gateway/contracts';
 import { Icon } from '../icons';
 import { Select } from '../select';
 import { AreaNav, EmptyState, Field, PageHead, Pill } from '../ui';
-import { callRelations, gatewayBaseUrl, gatewayFailureMessage, onlineCredential, quoteOnline, type OnlineQuote } from '../api';
+import { callRelations, gatewayBaseUrl, gatewayErrorCode, gatewayFailureMessage, onlineCredential, quoteOnline, type OnlineQuote } from '../api';
 import { areaOf, pageBadges, type Space } from '../nav';
 import { money, todayStamp } from '../format';
+import { pricingWindowLabel } from '../time-pricing';
 
 export interface OnlineRequest { purposeId: string; modelId: string; token: string }
 
@@ -161,7 +162,7 @@ export function OnlinePage({ data, page, space, onNavigate, onRefresh, request, 
       received = true;
       if (!response.ok) {
         const raw = await response.text();
-        if (raw.includes('policy_stale')) {
+        if (gatewayErrorCode(raw) === 'policy_stale') {
           setReceipt(null);
           setTurns(previous => previous.filter(turn => turn.id !== id));
           setInput(prompt);
@@ -286,6 +287,7 @@ export function OnlinePage({ data, page, space, onNavigate, onRefresh, request, 
           <div className="ticket-row"><span>来源</span><b>{quote.sourceName ?? '未标注'}</b></div>
           <div className="ticket-row"><span>估算</span><b>输入 {quote.estimatedInputTokens} · 输出 {quote.estimatedOutputTokens} Token</b></div>
           <div className="ticket-row"><span>价格</span><b>版本 {quote.price?.version ?? '未知'}{quote.maxOutputTokens === undefined ? ' · 上游默认输出上限' : ` · 生成上限 ${quote.maxOutputTokens} Token`}</b></div>
+          {quote.price?.pricingWindow && <div className="ticket-row"><span>计费时段</span><b>{pricingWindowLabel(quote.price.pricingWindow)}</b></div>}
         </div>}
         {receipt && <div className="ticket-rows">
           <div className="ticket-row"><span>来源</span><b>{receipt.sourceName ?? '未标注'}</b></div>

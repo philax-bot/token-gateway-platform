@@ -1,7 +1,7 @@
 import type {
   ApplicationActivity, ApplicationDetail, AuditPage, AuditQuery, CallLog, CallPage, CallQuery, CallRelations,
   CapacitySnapshot, GuardrailAssessment, GuardrailPolicy, MediaTaskPage, ModelService, MonitorSnapshot,
-  PlatformCommand, PlatformSnapshot, ProjectDetail, RetentionReport, RoutingSimulation, SafetyEvent, SafetyQuery,
+  PlatformCommand, PlatformSnapshot, PriceSnapshot, PricingCalendar, ProjectDetail, RetentionReport, RoutingSimulation, SafetyEvent, SafetyQuery,
   UsageAnalytics, UsageAnalyticsQuery, VerificationRun, VerificationRunPage,
 } from '@ai-gateway/contracts';
 
@@ -105,6 +105,14 @@ export const projectDetail = (id: string) => request<ProjectDetail>(`/api/v1/pla
 export const applicationActivity = () => request<Record<string, ApplicationActivity>>('/api/v1/platform/application-activity');
 export const applicationDetail = (id: string) => request<ApplicationDetail>(`/api/v1/platform/applications/${encodeURIComponent(id)}`);
 export const loadRetention = () => request<RetentionReport>('/api/v1/platform/retention');
+export const loadPricingCalendars = () => request<PricingCalendar[]>('/api/v1/platform/pricing-calendars');
+export const savePricingCalendar = (payload: Record<string, unknown>) => request<PricingCalendar>('/api/v1/platform/pricing-calendars', payload);
+export const syncPricingCalendar = (id: string, year: 'current' | 'next') =>
+  request<PricingCalendar>(`/api/v1/platform/pricing-calendars/${encodeURIComponent(id)}/sync`, { year });
+export const importPricingCalendar = (id: string, payload: unknown) =>
+  request<PricingCalendar>(`/api/v1/platform/pricing-calendars/${encodeURIComponent(id)}/import`, payload);
+export const publishPricingCalendar = (id: string, year: number, version: string) =>
+  request<PricingCalendar>(`/api/v1/platform/pricing-calendars/${encodeURIComponent(id)}/publish`, { year, version });
 export const queryAudit = (query: AuditQuery) => request<AuditPage>('/api/v1/platform/audit/query', query);
 export const loadMonitoring = () => request<MonitorSnapshot>('/api/v1/platform/monitoring');
 export const checkMonitoring = () => request<{ collectionQuality: string }>('/api/v1/platform/monitoring/check', {});
@@ -127,7 +135,7 @@ export interface OnlineQuote {
   reasonCode: string;
   sourceName?: string;
   reservedAmount?: number;
-  price?: { version: string };
+  price?: PriceSnapshot;
   estimatedInputTokens?: number;
   estimatedOutputTokens?: number;
   maxOutputTokens?: number;
@@ -136,6 +144,10 @@ export const quoteOnline = (payload: { purpose: string; projectId: string | null
   request<OnlineQuote>('/api/v1/platform/quote', payload);
 export const onlineCredential = (payload: { purpose: string; projectId: string | null }) =>
   request<{ token: string }>('/api/v1/platform/online-credential', payload);
+
+export function gatewayErrorCode(raw: string): string | undefined {
+  try { return (JSON.parse(raw) as { error?: { code?: string } }).error?.code; } catch { return undefined; }
+}
 
 export function gatewayFailureMessage(raw: string): string {
   try {

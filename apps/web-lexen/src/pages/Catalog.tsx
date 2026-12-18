@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import {
   catalogPriceRange, filterModelCatalog, hasPermission, METER_UNITS, MODEL_CAPABILITIES, MODEL_KINDS,
   modelCatalog, type CatalogFilter, type CatalogModel, type CatalogStage, type Member,
-  type ModelDefinition, type PlatformSnapshot,
+  type ModelDefinition, type PlatformSnapshot, type TimePricing,
 } from '@ai-gateway/contracts';
 import { EditorDialog, type FieldSpec, type FormValues } from '../editor';
 import { useCommands } from '../commands';
@@ -19,6 +19,15 @@ const stages: Record<CatalogStage, string> = {
 const stageTone = (stage: CatalogStage): 'ok' | 'warn' | 'neutral' | 'info' =>
   stage === 'open' ? 'ok' : stage === 'ready_unopened' ? 'info' : stage === 'disabled' ? 'neutral' : 'warn';
 const fmtPrice = (n: number | null) => typeof n === 'number' && Number.isFinite(n) && n >= 0 ? n.toLocaleString('zh-CN', { maximumFractionDigits: 12 }) : '未确认';
+
+function tokenRatesCell(rates: { inputPrice: number | null; outputPrice: number | null; cachedInputPrice: number | null }, rule?: TimePricing) {
+  const line = (factor: number) => [rates.inputPrice, rates.outputPrice, rates.cachedInputPrice]
+    .map(value => fmtPrice(value === null ? null : value * factor))
+    .join(' / ');
+  return rule
+    ? <><div>高峰 {line(rule.peakMultiplier)}</div><div className="cell-sub">低谷 {line(rule.offPeakMultiplier)}</div></>
+    : line(1);
+}
 
 function priceRangeText(row: CatalogModel, field: Parameters<typeof catalogPriceRange>[1]) {
   const metered = row.sources.filter(s => s.meter);
@@ -230,18 +239,28 @@ export function CatalogPage({ data, page, space, onNavigate, onRefresh, onToast,
           </dl>
         </section>
         {canCost && <section className="detail-group">
-          <div className="detail-head">服务来源与计价（元 / 百万 Token）</div>
+          <div className="detail-head">服务来源与计价（元 / 百万 Token，输入 / 输出 / 缓存输入）</div>
           <div className="table-scroll"><table>
-            <thead><tr><th scope="col">服务 / 上游标识</th><th scope="col">验证</th><th scope="col">计费单价</th><th scope="col">开放模型池</th></tr></thead>
-            <tbody>{detailRow.sources.map(s => <tr key={`${s.serviceId}-${s.upstreamModel}`}>
-              <td><div className="cell-main">{s.serviceName}</div><div className="cell-sub mono">{s.upstreamModel}</div></td>
-              <td><Pill tone={s.verification === 'passed' ? 'ok' : s.verification === 'failed' ? 'bad' : 'warn'}>{s.verification === 'passed' ? '已通过' : s.verification === 'failed' ? '未通过' : '未验证'}</Pill></td>
-              <td className="mono">{s.meter ? `${fmtPrice(s.meter.price)} / ${METER_UNITS[s.meter.unit]}` : `${fmtPrice(s.prices.inputPrice)} / ${fmtPrice(s.prices.outputPrice)} / ${fmtPrice(s.prices.cachedInputPrice)}`}</td>
-              <td>{poolNames(s.openPoolIds)}</td>
-            </tr>)}
-            {!detailRow.sources.length && <tr><td className="empty" colSpan={4}>尚未配置服务来源。</td></tr>}
+            <thead><tr><th scope="col">服务 / 上游标识</th><th scope="col">验证</th><th scope="col">计费单价</th><th scope="col">上游成本</th><th scope="col">开放模型池</th></tr></thead>
+            <tbody>{detailRow.sources.map(s => {
+              const mapping = data.services.find(svc => svc.id === s.serviceId)?.mappings.find(m => m.definitionId === detailRow.definition.id);
+              const costCell = mapping?.meter
+                ? (mapping.meter.costPrice == null ? '未知（未配置）' : `${fmtPrice(mapping.meter.costPrice)} / ${METER_UNITS[mapping.meter.unit]}`)
+                : mapping?.costPrice
+                  ? tokenRatesCell(mapping.costPrice, s.timePricing?.cost)
+                  : '未知（未配置）';
+              return <tr key={`${s.serviceId}-${s.upstreamModel}`}>
+                <td><div className="cell-main">{s.serviceName}</div><div className="cell-sub mono">{s.upstreamModel}</div></td>
+                <td><Pill tone={s.verification === 'passed' ? 'ok' : s.verification === 'failed' ? 'bad' : 'warn'}>{s.verification === 'passed' ? '已通过' : s.verification === 'failed' ? '未通过' : '未验证'}</Pill></td>
+                <td className="mono">{s.meter ? `${fmtPrice(s.meter.price)} / ${METER_UNITS[s.meter.unit]}` : tokenRatesCell(s.prices, s.timePricing?.baseline)}</td>
+                <td className="mono">{costCell}</td>
+                <td>{poolNames(s.openPoolIds)}</td>
+              </tr>;
+            })}
+            {!detailRow.sources.length && <tr><td className="empty" colSpan={5}>尚未配置服务来源。</td></tr>}
             </tbody>
           </table></div>
+          <div className="detail-subnote">价格区间汇总所有价格完整的配置来源和计价时段；实际调用按模型池选定来源与当刻时段锁定价格。</div>
         </section>}
       </div>
     </Modal>}

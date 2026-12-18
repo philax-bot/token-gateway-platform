@@ -3,6 +3,7 @@ import { hasPermission, type AuditPage, type AuditQuery, type AuditRecord, type 
 import { loadRetention, queryAudit } from '../api';
 import { DateField } from '../date-field';
 import { EditorDialog, type FormValues } from '../editor';
+import { PricingCalendarSettings } from '../PricingCalendarSettings';
 import { useCommands } from '../commands';
 import { AreaNav, EmptyState, Modal, PageHead, StatStrip } from '../ui';
 import { Icon } from '../icons';
@@ -12,8 +13,9 @@ import { date, dateTime, integer, todayStamp } from '../format';
 
 const retentionTotal = (counts: RetentionCounts) => counts.notifications + counts.alerts + counts.collectionAlerts + counts.sessions;
 
-export function SettingsPage({ data, page, space, onNavigate, onRefresh, onToast }: {
-  data: PlatformSnapshot; page: string; space: Space;
+export function SettingsPage({ data, page, space, active = true, focusCalendarToken, onConsumeFocusCalendar, onNavigate, onRefresh, onToast }: {
+  data: PlatformSnapshot; page: string; space: Space; active?: boolean;
+  focusCalendarToken?: string; onConsumeFocusCalendar?: () => void;
   onNavigate: (page: string) => void; onRefresh: () => Promise<boolean>; onToast: (message: string) => void;
 }) {
   const area = areaOf(page, space);
@@ -55,6 +57,12 @@ export function SettingsPage({ data, page, space, onNavigate, onRefresh, onToast
   }
 
   useEffect(() => { if (admin) void inspectRetention(); }, [admin, data.revision]);
+  const [focusCalendar, setFocusCalendar] = useState(false);
+  useEffect(() => {
+    if (!active || !focusCalendarToken) return;
+    setFocusCalendar(true);
+    onConsumeFocusCalendar?.();
+  }, [active, focusCalendarToken, onConsumeFocusCalendar]);
 
   useEffect(() => {
     if (!auditOpen || !admin) return;
@@ -132,7 +140,7 @@ export function SettingsPage({ data, page, space, onNavigate, onRefresh, onToast
   </EmptyState></div>;
 
   const content = <div className="stack">
-    <PageHead icon="sliders" title="企业设置" sub="企业名称、默认模型池、美元结算汇率、默认使用保护、数据保留策略与操作审计。"
+    <PageHead icon="sliders" title="企业设置" sub="企业名称、默认模型池、美元结算汇率、计费日历、默认使用保护、数据保留策略与操作审计。"
       meta={<div className="page-meta"><span className="meta-dot" aria-hidden="true" />运营空间<span className="meta-right">{todayStamp()}</span></div>} />
 
     <section className="card">
@@ -158,6 +166,8 @@ export function SettingsPage({ data, page, space, onNavigate, onRefresh, onToast
         </div>
       </div>
     </section>
+
+    {admin && <PricingCalendarSettings onRefresh={onRefresh} onToast={onToast} focusOnOpen={active && focusCalendar} />}
 
     {admin && <section className="card">
       <div className="card-head">

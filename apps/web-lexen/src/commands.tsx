@@ -165,7 +165,7 @@ const FIELD_LABELS: Record<string, string> = {
   modelId: '模型标识', kind: '类型', vendor: '厂商', contextTokens: '上下文上限',
   baseUrl: '服务地址', adapter: '接口适配器', kinds: '支持模型类型',
   credentialId: '托管凭据', credentialRef: '沿用凭据', credentialSecret: '供应商密钥', secret: '上游凭据值',
-  password: '登录密码', mappings: '模型映射与计价', decision: '审批决定',
+  password: '登录密码', mappings: '模型映射与计价', timePricing: '峰谷分时计价', pricingTrial: '价格试算时间', decision: '审批决定',
   strategy: '路由策略', failureThreshold: '连续失败阈值', cooldownSeconds: '冷却时长',
   rpm: '每分钟请求数（RPM）', tpm: '每分钟 Token（TPM）', concurrency: '最大并发',
   maxOutputTokens: '单次最大输出', yuanPerDollar: '美元结算汇率',
@@ -581,7 +581,11 @@ export function ImpactView({ command, impact, data, danger }: {
     </section>);
   }
   if (Array.isArray(impact.servicePricing) && impact.servicePricing.length > 0) {
-    const rows = impact.servicePricing as { definitionId: string; upstreamModel: string; name: string; multiplier: number; beforeBase: string; afterBase: string; beforeCost: string; afterCost: string; effective: string }[];
+    const rows = impact.servicePricing as {
+      definitionId: string; upstreamModel: string; name: string; multiplier: number;
+      beforeBase: string; afterBase: string; beforeCost: string; afterCost: string; effective: string;
+      baselineSchedule?: string; costSchedule?: string; baselineTrial?: string; costTrial?: string;
+    }[];
     const isNewService = command.type === 'save.service' && !command.payload.id;
     const allToken = rows.every(r =>
       [r.beforeBase, r.afterBase, r.beforeCost, r.afterCost, r.effective].every(v => v === '未知' || v.includes('百万 Token')),
@@ -604,8 +608,16 @@ export function ImpactView({ command, impact, data, danger }: {
             <div className="cell-main nowrap">{r.name} <span className="muted">×{r.multiplier}</span></div>
             <div className="cell-sub mono">{r.upstreamModel}</div>
           </td>
-          <td className="mono nowrap">{diffText(r.beforeBase, r.afterBase)}</td>
-          <td className="mono nowrap">{diffText(r.beforeCost, r.afterCost)}</td>
+          <td>
+            <div className="mono nowrap">{diffText(r.beforeBase, r.afterBase)}</div>
+            {r.baselineSchedule && <div className="cell-sub">分时：{r.baselineSchedule}</div>}
+            {r.baselineTrial && <div className="cell-sub">试算：{r.baselineTrial}</div>}
+          </td>
+          <td>
+            <div className="mono nowrap">{diffText(r.beforeCost, r.afterCost)}</div>
+            {r.costSchedule && <div className="cell-sub">分时：{r.costSchedule}</div>}
+            {r.costTrial && <div className="cell-sub">试算：{r.costTrial}</div>}
+          </td>
           <td className="mono nowrap">{compact(r.effective)}</td>
         </tr>)}</tbody>
       </table></div>

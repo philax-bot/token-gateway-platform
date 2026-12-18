@@ -1,11 +1,13 @@
 import { Fragment, useId, useRef, useState, type ClipboardEvent } from 'react';
-import { METER_UNITS, type ModelDefinition, type ModelKind } from '@ai-gateway/contracts';
+import { METER_UNITS, type ModelDefinition, type ModelKind, type PricingCalendarOption } from '@ai-gateway/contracts';
+import { DateField } from './date-field';
 import type { FormValues } from './editor';
 import { Icon } from './icons';
 import type { CatalogItem } from './ModelDiscovery';
 import { referenceQuoteForMapping } from './provider-onboarding';
 import { Select } from './select';
-import { Pill } from './ui';
+import { isTimedEnabled, TimePricingEditor, timePricingProblem, usesOffPeakBase } from './time-pricing';
+import { Field, Pill } from './ui';
 
 import { tokens, meters, labels, valid, downloadTemplate, readPrices } from './price-workbook';
 
@@ -18,18 +20,22 @@ export function defaultUnitForKind(kind: ModelDefinition['kind']) { return allow
 const cell = (v: FormValues, id: string, key: string) => String(v[key + ':' + id] ?? '').trim();
 function invalid(v: FormValues, id: string, key: string) {
   const value = cell(v, id, key);
-  if (!value && ['input', 'output', 'cached'].includes(key)) return false;
+  if (!value && ['input', 'output', 'cached'].includes(key) && !usesOffPeakBase(v, id, 'baseline')) return false;
   if (!valid(value)) return true;
   if (key === 'meterMax') return Number(value) <= 0;
   return key === 'meterEst' && Number(value) > Number(cell(v, id, 'meterMax'));
 }
 export function incomplete(v: FormValues, id: string, canPrice: boolean) {
-  return !cell(v, id, 'upstream') || (canPrice && (cell(v, id, 'unit') === 'tokens' ? tokens : meters).some(k => invalid(v, id, k)));
+  return !cell(v, id, 'upstream')
+    || (canPrice && (
+      (cell(v, id, 'unit') === 'tokens' ? tokens : meters).some(k => invalid(v, id, k))
+      || Boolean(timePricingProblem(v, id))
+    ));
 }
 
-export function ServicePricing({ values, definitions, canPrice, pricesOnly, items, rate, attempted = false, patch }: {
+export function ServicePricing({ values, definitions, canPrice, pricesOnly, items, calendars = [], rate, attempted = false, patch }: {
   values: FormValues; definitions: ModelDefinition[]; canPrice: boolean; pricesOnly: boolean;
-  items: CatalogItem[]; rate?: number | null; attempted?: boolean; patch: (updates: FormValues) => void;
+  items: CatalogItem[]; calendars?: readonly PricingCalendarOption[]; rate?: number | null; attempted?: boolean; patch: (updates: FormValues) => void;
 }) {
   const uid = useId();
   const picker = useRef<HTMLInputElement>(null);
@@ -42,6 +48,7 @@ export function ServicePricing({ values, definitions, canPrice, pricesOnly, item
   const [factor, setFactor] = useState('1.2');
   const [notice, setNotice] = useState('');
   const [expanded, setExpanded] = useState('');
+  const [expandedTimeId, setExpandedTimeId] = useState('');
   const [column, setColumn] = useState('costInput');
   const [amount, setAmount] = useState('');
   const get = (id: string, key: string) => cell(values, id, key);
@@ -248,12 +255,22 @@ export function ServicePricing({ values, definitions, canPrice, pricesOnly, item
             const id = d.id, q = canPrice && quote(d), options = allowed[d.kind ?? 'chat'];
             const isChecked = selected.includes(id);
             const isPending = pending(d);
+            const hasTimed = token && canPrice && isTimedEnabled(values, id);
+            const tpError = token && canPrice ? timePricingProblem(values, id) : '';
+            const showTimePanel = token && canPrice && (expandedTimeId === id || (attempted && Boolean(tpError)));
+            const costOffPeak = token && usesOffPeakBase(values, id, 'cost');
+            const baseOffPeak = token && usesOffPeakBase(values, id, 'baseline');
             return <Fragment key={id}><tr className={`price-row ${isChecked ? 'is-row-selected' : ''}`}>
               {canPrice && <td><input type="checkbox" aria-label={'勾选' + d.name} checked={isChecked} onChange={e => setSelected(e.target.checked ? [...selected, id] : selected.filter(x => x !== id))} /></td>}
               <td className="price-name">
                 <b>{d.name}</b>
                 <div className="cell-sub mono">{d.modelId}</div>
-                {!!items.length && <span className="tag" style={{ marginTop: 4 }}>{discovered.has(get(id, 'upstream')) ? '上游返回' : '模型登记'}</span>}
+                <div className="row" style={{ gap: 4, marginTop: 4, flexWrap: 'wrap' }}>
+                  {!!items.length && <span className="tag">{discovered.has(get(id, 'upstream')) ? '上游返回' : '模型登记'}</span>}
+                  {hasTimed && <Pill tone="info">峰谷计价</Pill>}
+                  {costOffPeak && <span className="tag">低谷成本基准</span>}
+                  {baseOffPeak && <span className="tag">低谷计费基准</span>}
+                </div>
                 {canPrice && options.length > 1 && <Select className="price-unit-select" ariaLabel={d.name + '计价单位'}
                   compact searchable={false} menuMinWidth={132} value={unit}
                   options={options.map(x => ({ value: x, label: units[x] }))}
@@ -283,14 +300,21 @@ export function ServicePricing({ values, definitions, canPrice, pricesOnly, item
               <td className="price-status col-actions">
                 <div className="price-status-col">
                   <Pill tone={isPending ? 'warn' : 'ok'}>{isPending ? '待完善' : '已填写'}</Pill>
-                  {q && <div className="price-ref-links">
-                    <button type="button" className="link-btn" aria-expanded={expanded === id}
-                      onClick={() => setExpanded(expanded === id ? '' : id)}>{expanded === id ? '收起参考价' : '参考价'}</button>
-                    {q.unit === unit && <button type="button" className="link-btn" onClick={() => batch('reference', [d])}>填入</button>}
-                  </div>}
+                  <div className="price-ref-links">
+                    {canPrice && token && <button type="button" className="link-btn" aria-expanded={showTimePanel}
+                      onClick={() => setExpandedTimeId(expandedTimeId === id ? '' : id)}>
+                      {showTimePanel ? '收起峰谷' : hasTimed ? '峰谷配置' : '峰谷计价'}
+                    </button>}
+                    {q && <button type="button" className="link-btn" aria-expanded={expanded === id}
+                      onClick={() => setExpanded(expanded === id ? '' : id)}>{expanded === id ? '收起参考价' : '参考价'}</button>}
+                    {q && q.unit === unit && <button type="button" className="link-btn" onClick={() => batch('reference', [d])}>填入</button>}
+                  </div>
                 </div>
               </td>
             </tr>
+            {showTimePanel && <tr className={`ref-expand-row ${isChecked ? 'is-row-selected' : ''}`}><td colSpan={keys.length + 4}>
+              <TimePricingEditor id={id} modelName={d.name} values={values} calendars={calendars} patch={patch} />
+            </td></tr>}
             {q && expanded === id && <tr className={`ref-expand-row ${isChecked ? 'is-row-selected' : ''}`}><td colSpan={keys.length + 4}>
               <div className="ref-price-bar">
                 <div className="ref-price-meta">
@@ -311,5 +335,21 @@ export function ServicePricing({ values, definitions, canPrice, pricesOnly, item
         </table></div>
       </section>;
     })}
+
+    {canPrice && definitions.some(d => get(d.id, 'unit') === 'tokens' && isTimedEnabled(values, d.id)) && (
+      <section className="detail-group">
+        <div className="detail-head">
+          <span>峰谷价格试算（可选）</span>
+          <span className="detail-head-sub">按浏览器时区选择时间，在下一步「确认变更」查看该时刻的计费时段、价格与日历版本</span>
+        </div>
+        <div style={{ padding: '12px 14px', maxWidth: 360 }}>
+          <Field label="核对指定时间的价格" htmlFor={`${uid}-pricing-trial`}>
+            <DateField id={`${uid}-pricing-trial`} mode="datetime" compact placeholder="留空则不试算指定时刻"
+              value={String(values.$pricingTrial ?? '')}
+              onChange={value => patch({ $pricingTrial: value })} />
+          </Field>
+        </div>
+      </section>
+    )}
   </div>;
 }

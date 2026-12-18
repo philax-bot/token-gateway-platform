@@ -3,7 +3,7 @@ import type { PlatformSnapshot } from '@ai-gateway/contracts';
 import { legacyWebUrl, loadBootstrap, loadState, logout as logoutRequest, UnauthenticatedError } from './api';
 import { Icon } from './icons';
 import type { ServiceOnboardingRequest } from './provider-onboarding';
-import { useEscapeLayer } from './ui';
+import { Modal, useEscapeLayer } from './ui';
 import { OverviewPage } from './pages/Overview';
 import { CallsPage, ReviewPage } from './pages/Calls';
 import { PersonalHome } from './pages/PersonalHome';
@@ -71,6 +71,8 @@ export function App() {
   const [onlineRequest, setOnlineRequest] = useState<OnlineRequest | undefined>();
   const [serviceOnboarding, setServiceOnboarding] = useState<ServiceOnboardingRequest | undefined>();
   const [onboardingRequest, setOnboardingRequest] = useState<OnboardingRequest | undefined>();
+  const [calendarReminderDismissed, setCalendarReminderDismissed] = useState(false);
+  const [settingsFocusCalendarToken, setSettingsFocusCalendarToken] = useState<string | undefined>();
 
   const notify = useCallback((message: string) => setToast(message), []);
 
@@ -190,6 +192,7 @@ export function App() {
     try { await logoutRequest(); } catch { /* local session ends either way */ }
     setSnapshot(null);
     setVisited([]);
+    setCalendarReminderDismissed(false);
     setAuthMessage('已退出登录。');
     setBoot(await loadBootstrap().catch(() => ({ required: false, tokenRequired: false, devLogin: false })));
   }, []);
@@ -212,6 +215,7 @@ export function App() {
   const canOperate = canAccessOperations(actor);
   const home = () => navigate(landingPage(actor, route.space));
   const mounted = visited.some(item => routeKey(item) === routeKey(route)) ? visited : [...visited, route];
+  const calendarReminder = calendarReminderDismissed ? undefined : snapshot.pricingCalendarReminder;
 
   return <div className="app">
     <Rail areas={areas} page={route.page} badges={badges} space={route.space}
@@ -230,18 +234,39 @@ export function App() {
             <PageBody snapshot={snapshot} route={entry} active={active} navigate={navigate} notify={notify} refresh={refresh}
               onlineRequest={onlineRequest} onConsumeRequest={() => setOnlineRequest(undefined)} onUseModel={useModel}
               serviceOnboarding={serviceOnboarding} onConsumeServiceOnboarding={() => setServiceOnboarding(undefined)} onConnectService={connectService}
-              onboardingRequest={onboardingRequest} onConsumeOnboarding={() => setOnboardingRequest(undefined)} onUsePlan={usePlanForOnboarding} />
+              onboardingRequest={onboardingRequest} onConsumeOnboarding={() => setOnboardingRequest(undefined)} onUsePlan={usePlanForOnboarding}
+              settingsFocusCalendarToken={settingsFocusCalendarToken} onConsumeFocusCalendar={() => setSettingsFocusCalendarToken(undefined)} />
           </div>;
         })}
       </div>
     </main>
     {toast && <div className="toast is-ok" role="status">{toast}</div>}
+    {calendarReminder && !paletteOpen && <Modal
+      title={`${calendarReminder.year} 年计费日历提醒`}
+      subtitle="确保次年法定节假日与补班数据及时就绪，避免影响峰谷计价。"
+      icon="calendar"
+      onClose={() => setCalendarReminderDismissed(true)}
+      footer={<div className="foot-actions">
+        <button type="button" className="btn" onClick={() => setCalendarReminderDismissed(true)}>稍后查看</button>
+        <button type="button" className="btn btn-primary" onClick={() => {
+          setCalendarReminderDismissed(true);
+          setSettingsFocusCalendarToken(crypto.randomUUID());
+          navigate('settings', 'operations');
+        }}>查看计费日历</button>
+      </div>}>
+      <div className="stack">
+        {calendarReminder.published + calendarReminder.pending + calendarReminder.missing > 0
+          ? <p>已发布 <b className="mono">{calendarReminder.published}</b> 份，待核对 <b className="mono">{calendarReminder.pending}</b> 份，缺少次年数据 <b className="mono">{calendarReminder.missing}</b> 份。</p>
+          : <p>尚未配置企业计费日历。</p>}
+        <p className="secondary">北京时间 12 月 30 日，仍待核对的次年日历将自动发布。管理员可提前前往「企业设置 → 计费日历」核对并发布。</p>
+      </div>
+    </Modal>}
     {paletteOpen && <CommandPalette entries={paletteEntries} onClose={() => setPaletteOpen(false)}
       onPick={entry => { setPaletteOpen(false); navigate(entry.page, entry.space); }} />}
   </div>;
 }
 
-function PageBody({ snapshot, route, active, navigate, notify, refresh, onlineRequest, onConsumeRequest, onUseModel, serviceOnboarding, onConsumeServiceOnboarding, onConnectService, onboardingRequest, onConsumeOnboarding, onUsePlan }: {
+function PageBody({ snapshot, route, active, navigate, notify, refresh, onlineRequest, onConsumeRequest, onUseModel, serviceOnboarding, onConsumeServiceOnboarding, onConnectService, onboardingRequest, onConsumeOnboarding, onUsePlan, settingsFocusCalendarToken, onConsumeFocusCalendar }: {
   snapshot: PlatformSnapshot; route: Route; active: boolean; navigate: (page: string, space?: Space) => void;
   notify: (message: string) => void; refresh: () => Promise<boolean>;
   onlineRequest?: OnlineRequest; onConsumeRequest: () => void;
@@ -250,6 +275,7 @@ function PageBody({ snapshot, route, active, navigate, notify, refresh, onlineRe
   onConnectService: (providerId?: string, definitionId?: string) => void;
   onboardingRequest?: OnboardingRequest; onConsumeOnboarding: () => void;
   onUsePlan: (planId: string) => void;
+  settingsFocusCalendarToken?: string; onConsumeFocusCalendar: () => void;
 }) {
   switch (route.page) {
     case 'overview':
@@ -291,7 +317,9 @@ function PageBody({ snapshot, route, active, navigate, notify, refresh, onlineRe
     case 'applications':
       return <ApplicationsPage data={snapshot} page={route.page} space={route.space} onNavigate={page => navigate(page)} onRefresh={refresh} onToast={notify} />;
     case 'settings':
-      return <SettingsPage data={snapshot} page={route.page} space={route.space} onNavigate={page => navigate(page)} onRefresh={refresh} onToast={notify} />;
+      return <SettingsPage data={snapshot} page={route.page} space={route.space} active={active}
+        focusCalendarToken={settingsFocusCalendarToken} onConsumeFocusCalendar={onConsumeFocusCalendar}
+        onNavigate={page => navigate(page)} onRefresh={refresh} onToast={notify} />;
     case 'catalog':
       return <CatalogPage data={snapshot} page={route.page} space={route.space} onNavigate={page => navigate(page)} onRefresh={refresh} onToast={notify} onConnectService={onConnectService} />;
     case 'providers':

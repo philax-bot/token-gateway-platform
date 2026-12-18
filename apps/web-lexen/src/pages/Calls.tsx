@@ -9,6 +9,7 @@ import { useCommands } from '../commands';
 import { callRelations, queryCalls, type CallLog, type CallPage } from '../api';
 import { compactNumber, dateTime, integer, labelPurpose, labelSubject, money, timeAgoWindow, todayStamp } from '../format';
 import { areaOf, pageBadges, type Space } from '../nav';
+import { pricingWindowLabel } from '../time-pricing';
 
 type Preset = 'today' | '7' | '30' | 'all' | 'custom';
 
@@ -439,6 +440,14 @@ function CallDetail({ requestId, data, canReconcile, onReconcile, onClose }: {
             <div><dt>Token</dt><dd className="mono">{log.usageFinal ? `输入 ${integer(log.inputTokens)} · 输出 ${integer(log.outputTokens)} · 缓存输入 ${integer(log.cachedInputTokens)}` : '未知 / 不完整'}</dd></div>
             <div><dt>实际费用</dt><dd className="mono">{log.billableState === 'pending_review' ? '待核对' : money(log.actualAmount)}</dd></div>
             <div><dt>预占金额</dt><dd className="mono">{money(log.admission?.reservedAmount)}</dd></div>
+            {log.admission?.price?.pricingWindow && <div><dt>计费时段</dt><dd>{pricingWindowLabel(log.admission.price.pricingWindow)}</dd></div>}
+            {log.admission?.price?.pricingWindow?.calendarVersion && <div><dt>计费日历版本</dt><dd className="mono">{log.admission.price.pricingWindow.calendarVersion}</dd></div>}
+            {hasPermission(data.actor as Member, 'costs.read') && log.admission?.costPrice?.pricingWindow && (
+              <div><dt>上游成本时段</dt><dd>{pricingWindowLabel(log.admission.costPrice.pricingWindow)}</dd></div>
+            )}
+            {hasPermission(data.actor as Member, 'costs.read') && log.admission?.price?.billing?.timeMultiplier !== undefined && (
+              <div><dt>时段计费倍率</dt><dd className="mono">×{log.admission.price.billing.timeMultiplier}</dd></div>
+            )}
             <div><dt>价格版本</dt><dd className="mono">{log.admission?.price?.version ?? '未记录'}</dd></div>
             <div><dt>计量方式</dt><dd>{meterKind(log.admission?.kind)}{log.meteredUsage ? ` · ${log.meteredUsage.unit ?? ''} ${log.meteredUsage.quantity ?? ''}` : ''}</dd></div>
           </dl>

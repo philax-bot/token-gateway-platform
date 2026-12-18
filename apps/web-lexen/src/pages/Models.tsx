@@ -19,6 +19,7 @@ import {
 } from '../provider-onboarding';
 
 import { ServicePricing, defaultUnitForKind, incomplete } from '../ServicePricing';
+import { readTimePricing, timePricingInitial, timePricingProblem } from '../time-pricing';
 import '../styles/service-editor.css';
 
 export function ModelsPage({ data, page, space, onNavigate, onRefresh, onToast, onboardingRequest, onConsumeOnboarding }: {
@@ -85,6 +86,7 @@ export function ModelsPage({ data, page, space, onNavigate, onRefresh, onToast, 
       definitionIds: defs,
       sharedCapacityId: existing?.sharedCapacityId ?? '',
       active: String(existing?.active ?? true),
+      $pricingTrial: '',
     };
     for (const def of data.definitions) {
       const m = existing?.mappings.find(item => item.definitionId === def.id);
@@ -101,6 +103,7 @@ export function ModelsPage({ data, page, space, onNavigate, onRefresh, onToast, 
       draft[`meterCost:${def.id}`] = m?.meter?.costPrice?.toString() ?? '';
       draft[`meterEst:${def.id}`] = m?.meter?.estimatedUnits?.toString() ?? '1';
       draft[`meterMax:${def.id}`] = m?.meter?.maxUnits?.toString() ?? '1000';
+      Object.assign(draft, timePricingInitial(def.id, m?.timePricing));
     }
     return draft;
   }
@@ -240,6 +243,7 @@ export function ModelsPage({ data, page, space, onNavigate, onRefresh, onToast, 
             [`meterCost:${created.id}`]: '',
             [`meterEst:${created.id}`]: '1',
             [`meterMax:${created.id}`]: '1000',
+            ...timePricingInitial(created.id),
           },
         });
       }
@@ -300,6 +304,7 @@ export function ModelsPage({ data, page, space, onNavigate, onRefresh, onToast, 
             draftPatch[`meterCost:${created.id}`] = '';
             draftPatch[`meterEst:${created.id}`] = '1';
             draftPatch[`meterMax:${created.id}`] = '1000';
+            Object.assign(draftPatch, timePricingInitial(created.id));
           }
         }
       } catch {
@@ -459,6 +464,8 @@ export function ModelsPage({ data, page, space, onNavigate, onRefresh, onToast, 
       }
     }
 
+    const rawTrial = String(values.$pricingTrial ?? '').trim();
+    const pricingTrial = rawTrial ? new Date(rawTrial.replace(' ', 'T')).toISOString() : undefined;
     const numOrNull = (v: unknown) => String(v ?? '').trim() === '' ? null : Number(v);
     const mappings = defIds.map(id => {
       const def = data.definitions.find(d => d.id === id);
@@ -487,8 +494,11 @@ export function ModelsPage({ data, page, space, onNavigate, onRefresh, onToast, 
           },
         };
       }
+      const timePricing = readTimePricing(values, id);
+      const includeTimePricing = Boolean(timePricing.baseline || timePricing.cost || prev?.timePricing);
       return {
         ...base,
+        ...(includeTimePricing ? { timePricing } : {}),
         inputPrice: numOrNull(values[`input:${id}`]),
         outputPrice: numOrNull(values[`output:${id}`]),
         cachedInputPrice: numOrNull(values[`cached:${id}`]),
@@ -502,7 +512,7 @@ export function ModelsPage({ data, page, space, onNavigate, onRefresh, onToast, 
     });
 
     if (pricesOnly && existing) {
-      const outcome = await run('pricing.update', { serviceId: existing.id, mappings }, { success: '模型计价已更新，仅影响后续新请求。' });
+      const outcome = await run('pricing.update', { serviceId: existing.id, ...(pricingTrial ? { pricingTrial } : {}), mappings }, { success: '模型计价已更新，仅影响后续新请求。' });
       if (outcome.executed) setEditing(null);
       return;
     }
@@ -520,6 +530,7 @@ export function ModelsPage({ data, page, space, onNavigate, onRefresh, onToast, 
       active: values.active === 'true',
       limits: existing?.limits ?? { mode: 'inherit' },
       sharedCapacityId: values.sharedCapacityId || null,
+      ...(pricingTrial ? { pricingTrial } : {}),
       mappings,
     };
     const outcome = await run('save.service', payload, { success: existing ? '模型服务已更新，请重新验证连接。' : '模型服务已保存，下一步请验证连接。' });
@@ -584,7 +595,10 @@ export function ModelsPage({ data, page, space, onNavigate, onRefresh, onToast, 
                 </Pill>
                 {s.verificationMessage && <div className="cell-sub">{s.verificationMessage}</div>}
               </td>
-              <td className="mono nowrap">{priced} / {s.mappings.length} 个模型</td>
+              <td className="mono nowrap">
+                {priced} / {s.mappings.length} 个模型
+                {s.mappings.some(m => m.timePricing?.baseline || m.timePricing?.cost) && <div style={{ marginTop: 4 }}><Pill tone="info">含峰谷计价</Pill></div>}
+              </td>
               <td>{pools.length ? pools.map(p => p.name).join('、') : <span className="cell-sub">未入池</span>}</td>
               <td className="col-actions"><div className="row-actions">
                 {canVerify && s.active && <button type="button" className="link-btn" disabled={checkingId !== null} onClick={() => void doVerify(s)}>
@@ -649,7 +663,11 @@ export function ModelsPage({ data, page, space, onNavigate, onRefresh, onToast, 
     async function preview() {
       if (!canSubmit || definitions.some(d => incomplete(draft, d.id, canPrice))) {
         setPriceAttempted(true);
-        setProblem('请补齐高亮的必填项（上游标识与必填价格须为非负数，最多六位小数，预占量不高于单次上限）。');
+        const tpIssue = canPrice ? definitions.map(d => {
+          const msg = timePricingProblem(draft, d.id);
+          return msg ? `${d.name}：${msg}` : '';
+        }).find(Boolean) : '';
+        setProblem(tpIssue || '请补齐高亮的必填项（上游标识与必填价格须为非负数，最多六位小数，预占量不高于单次上限）。');
         requestAnimationFrame(() => {
           const invalidNode = pricingHostRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]');
           invalidNode?.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -763,7 +781,7 @@ export function ModelsPage({ data, page, space, onNavigate, onRefresh, onToast, 
               register={item => openQuickDefinition(draft, item)}
               batchRegister={canWrite ? batchQuickRegister : undefined} />
               : <ServicePricing values={draft} definitions={definitions} canPrice={canPrice} pricesOnly={!!pricesOnly}
-                items={items} rate={data.settings.yuanPerDollar} attempted={priceAttempted} patch={patch} />}
+                items={items} calendars={data.pricingCalendars ?? []} rate={data.settings.yuanPerDollar} attempted={priceAttempted} patch={patch} />}
           </fieldset>
           {problem && <div className="notice is-danger" role="alert">{problem}</div>}
         </>}

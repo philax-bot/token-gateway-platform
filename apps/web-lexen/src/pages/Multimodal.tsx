@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { MODEL_KINDS, type ModelKind, type PlatformSnapshot } from '@ai-gateway/contracts';
-import { api, gatewayBaseUrl, gatewayFailureMessage, onlineCredential, type OnlineQuote } from '../api';
+import { api, gatewayBaseUrl, gatewayErrorCode, gatewayFailureMessage, onlineCredential, type OnlineQuote } from '../api';
 import { AreaNav, EmptyState, Field, PageHead, Pill } from '../ui';
 import { Select } from '../select';
 import { areaOf, pageBadges, type Space } from '../nav';
 import { money } from '../format';
+import { pricingWindowLabel } from '../time-pricing';
 
 type MediaKind = Exclude<ModelKind, 'chat'>;
 const paths: Record<MediaKind, string> = {
@@ -106,7 +107,15 @@ export function MultimodalPage({ data, page, space, onNavigate, onRefresh, onToa
         body = JSON.stringify(payload);
       }
       const res = await fetch(`${gatewayBaseUrl}/v1/${paths[kind]}`, { method: 'POST', body, headers, signal: controller.signal });
-      if (!res.ok) throw new Error(gatewayFailureMessage(await res.text()));
+      if (!res.ok) {
+        const raw = await res.text();
+        if (gatewayErrorCode(raw) === 'policy_stale') {
+          setReceipt(null);
+          setError(gatewayFailureMessage(raw));
+          return;
+        }
+        throw new Error(gatewayFailureMessage(raw));
+      }
       if (kind === 'tts') setAudioUrl(URL.createObjectURL(await res.blob()));
       else setResult(await res.json() as Record<string, unknown>);
       setReceipt(prev => prev ? { ...prev, state: 'done' } : prev);
@@ -198,6 +207,8 @@ export function MultimodalPage({ data, page, space, onNavigate, onRefresh, onToa
             </div>
             {(receipt || quote?.decision === 'allow') && <div className="ticket-rows">
               <div className="ticket-row"><span>来源</span><b>{receipt?.sourceName ?? quote?.sourceName ?? '未标注'}</b></div>
+              {quote?.price && <div className="ticket-row"><span>价格版本</span><b className="mono">v{quote.price.version}</b></div>}
+              {quote?.price?.pricingWindow && <div className="ticket-row"><span>计费时段</span><b>{pricingWindowLabel(quote.price.pricingWindow)}</b></div>}
               {receipt && <div className="ticket-row"><span>请求编号</span><b className="mono">{receipt.requestId}</b></div>}
             </div>}
           </div>

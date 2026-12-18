@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import {
   hasPermission, MODEL_KINDS, modelProviders, OFFICIAL_MODEL_PRESETS, OFFICIAL_MODEL_REFERENCE_PRICES,
-  officialModelPresetId, type Member, type ModelKind, type ModelProvider, type OfficialModelPreset,
+  officialModelPresetId, REFERENCE_PRICE_UNITS, type Member, type ModelKind, type ModelProvider, type OfficialModelPreset,
   type PlatformSnapshot, type PublicUpstreamCredential,
 } from '@ai-gateway/contracts';
 import { EditorDialog, type FormValues } from '../editor';
@@ -343,9 +343,13 @@ export function ProvidersPage({ data, page, space, onNavigate, onRefresh, onToas
         {detailPresets.length > 0 && <section className="detail-group">
           <div className="detail-head">官方模型预设（{detailPresets.length}）</div>
           <div className="table-scroll"><table>
-            <thead><tr><th scope="col">模型 / 官方上游标识</th><th scope="col">参考上下文</th><th scope="col">登记状态</th><th scope="col" className="col-actions">操作</th></tr></thead>
+            <thead><tr><th scope="col">模型 / 官方上游标识</th><th scope="col">参考上下文</th><th scope="col">人民币参考价</th><th scope="col">登记状态</th><th scope="col" className="col-actions">操作</th></tr></thead>
             <tbody>{detailPresets.map(preset => {
               const existing = presetForDefinition(preset, data);
+              const rawQuote = OFFICIAL_MODEL_REFERENCE_PRICES.find(
+                item => item.providerId === detailProvider.id && item.upstreamModel === preset.upstreamModel,
+              );
+              const quote = rawQuote ? referencePriceInYuan(rawQuote, data.settings.yuanPerDollar) : undefined;
               const attachBlocked = !existing || !canWrite || !existing.active || !detailProvider.active
                 || !detailProvider.kinds.includes(preset.kind);
               const attachHint = !existing ? undefined : !existing.active ? '模型已停用' : !detailProvider.active ? '供应商已停用'
@@ -358,6 +362,22 @@ export function ProvidersPage({ data, page, space, onNavigate, onRefresh, onToas
                 <td>
                   <div className="mono">{preset.contextTokens === undefined ? '—' : `${integer(preset.contextTokens)} Token`}</div>
                   <div className="cell-sub"><a href={preset.docsUrl} target="_blank" rel="noreferrer">官方资料</a></div>
+                </td>
+                <td>
+                  {quote ? <details>
+                    <summary className="mono" style={{ cursor: 'pointer' }}>
+                      {quote.unit === 'tokens'
+                        ? `输入 ${quote.inputPrice} · 输出 ${quote.outputPrice} 元`
+                        : `${quote.price} 元`} / {REFERENCE_PRICE_UNITS[quote.unit]}
+                    </summary>
+                    <div className="cell-sub" style={{ marginTop: 4 }}>
+                      {quote.unit === 'tokens'
+                        ? `输入 ${quote.inputPrice} · 输出 ${quote.outputPrice} · 缓存命中 ${quote.cachedInputPrice ?? '未维护'}（CNY / ${REFERENCE_PRICE_UNITS[quote.unit]}）`
+                        : `单价 ${quote.price}（CNY / ${REFERENCE_PRICE_UNITS[quote.unit]}）`}
+                      {quote.conditions && <div>{quote.conditions}</div>}
+                      <div>{quote.checkedOn} 核对 · <a href={quote.sourceUrl} target="_blank" rel="noreferrer">官方价格来源</a></div>
+                    </div>
+                  </details> : <span className="muted">待核价</span>}
                 </td>
                 <td>{existing
                   ? <><Pill tone={existing.active ? 'ok' : 'neutral'}>{existing.active ? '已登记' : '已停用'}</Pill><div className="cell-sub mono">{existing.modelId}</div></>
