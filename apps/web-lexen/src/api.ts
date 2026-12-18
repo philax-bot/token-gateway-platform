@@ -10,7 +10,8 @@ const base = (import.meta.env.VITE_CONTROL_PLANE_URL ?? '').replace(/\/+$/, '');
 /* The gateway is proxied on the same origin (/v1), so the browser never makes a
    cross-origin call and no gateway CORS origin has to be added. */
 export const gatewayBaseUrl = '';
-export const legacyWebUrl = import.meta.env.VITE_LEGACY_WEB_URL ?? 'http://127.0.0.1:5176';
+export const legacyWebUrl = import.meta.env.VITE_LEGACY_WEB_URL
+  ?? (import.meta.env.DEV ? 'http://127.0.0.1:5176' : '/legacy/');
 
 export class ApiError extends Error {
   constructor(message: string, readonly status: number) { super(message); }

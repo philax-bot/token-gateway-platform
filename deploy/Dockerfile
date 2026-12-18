@@ -4,6 +4,7 @@ RUN npm install --global pnpm@11.13.1
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY apps/control-plane/package.json apps/control-plane/package.json
 COPY apps/web/package.json apps/web/package.json
+COPY apps/web-lexen/package.json apps/web-lexen/package.json
 COPY services/gateway-sim/package.json services/gateway-sim/package.json
 COPY services/test-model/package.json services/test-model/package.json
 COPY packages/contracts/package.json packages/contracts/package.json
@@ -17,8 +18,9 @@ COPY services services
 COPY packages packages
 COPY docs/ui-kit/signal-atlas-tokens.css docs/ui-kit/signal-atlas-tokens.css
 ARG PUBLIC_ORIGIN=https://localhost:8443
-ENV VITE_CONTROL_PLANE_URL=$PUBLIC_ORIGIN VITE_GATEWAY_URL=$PUBLIC_ORIGIN VITE_REVIEW_MODE=false
-RUN pnpm -r build
+ARG LEGACY_WEB_URL=/legacy/
+ENV VITE_CONTROL_PLANE_URL=$PUBLIC_ORIGIN VITE_GATEWAY_URL=$PUBLIC_ORIGIN VITE_REVIEW_MODE=false VITE_LEGACY_WEB_URL=$LEGACY_WEB_URL
+RUN pnpm -r build && pnpm --filter @ai-gateway/web exec vite build --base=/legacy/ --outDir dist-legacy
 
 FROM manifests AS production-dependencies
 RUN CI=true pnpm --filter @ai-gateway/control-plane... --filter @ai-gateway/gateway-sim... install --prod --frozen-lockfile
@@ -38,8 +40,11 @@ ENTRYPOINT ["node"]
 CMD ["apps/control-plane/dist/main.js"]
 
 FROM nginx:stable-alpine AS web
+ARG WEB_APP=web-lexen
 COPY deploy/nginx.conf /etc/nginx/nginx.conf
-COPY --from=build /app/apps/web/dist /usr/share/nginx/html
+COPY --from=build /app/apps/${WEB_APP}/dist /usr/share/nginx/html
+COPY --from=build /app/apps/web/dist-legacy /usr/share/nginx/html/legacy
+COPY --from=build /app/apps/web/public/octop-connector.ps1 /usr/share/nginx/html/octop-connector.ps1
 USER nginx
 EXPOSE 8443
 ENTRYPOINT ["nginx"]

@@ -80,6 +80,7 @@ services:
       target: web
       args:
         PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:?Set the exact public HTTPS origin}
+        WEB_APP: ${WEB_APP:-web-lexen}
     ports:
       - '${BIND_ADDRESS:-127.0.0.1}:${HTTPS_PORT:-8443}:8443'
     networks:
