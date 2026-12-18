@@ -5,6 +5,7 @@ import { gatewayFixture,pause,streamStart,streamEvent,usage } from './http-fixtu
 
 test('timeout settings preserve the total-budget variable and reject invalid startup values',()=>{
   assert.equal(gatewayTimeouts({}).totalMs,600000);
+  assert.equal(gatewayTimeouts({}).idleMs,180000);
   assert.equal(gatewayTimeouts({UPSTREAM_TIMEOUT_MS:'600'}).totalMs,600);
   for(const value of ['','NaN','-1','0','Infinity','100.5','3600001'])assert.throws(()=>gatewayTimeouts({UPSTREAM_IDLE_TIMEOUT_MS:value}),/UPSTREAM_IDLE_TIMEOUT_MS/);
 });

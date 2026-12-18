@@ -17,7 +17,7 @@ export function gatewayTimeouts(env: Record<string, string | undefined>): Gatewa
     // Existing UPSTREAM_TIMEOUT_MS remains the total request budget.
     totalMs: read('UPSTREAM_TIMEOUT_MS', 600_000),
     firstByteMs: read('UPSTREAM_FIRST_BYTE_TIMEOUT_MS', 120_000),
-    idleMs: read('UPSTREAM_IDLE_TIMEOUT_MS', 60_000),
+    idleMs: read('UPSTREAM_IDLE_TIMEOUT_MS', 180_000),
     drainMs: read('GATEWAY_DRAIN_TIMEOUT_MS', 35_000),
   };
 }

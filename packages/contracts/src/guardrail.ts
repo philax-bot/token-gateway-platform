@@ -30,9 +30,9 @@ export function checkGuardrail(policy:GuardrailPolicy,model:string,body:unknown)
   const found=new Map<string,GuardrailAssessment['matches'][number]>();let nodes=0,characters=0;
   const add=(ruleId:string,category:GuardrailCategory)=>found.set(ruleId,{ruleId,category});
   const scan=(value:unknown,depth:number,key='')=>{
-    if(depth>32||++nodes>50000)throw Error('scan_limit');
+    if(depth>32||++nodes>200000)throw Error('scan_limit');
     if(typeof value==='string'){
-      characters+=value.length;if(characters>2097152)throw Error('scan_limit');
+      characters+=value.length;if(characters>8388608)throw Error('scan_limit');
       const text=value.normalize('NFC');const folded=text.toLowerCase();
       policy.words.forEach((word,i)=>{if(folded.includes(word))add(`word-${i+1}`,'custom_word');});
       if(policy.presets.includes('phone')&&/(?<!\d)1[3-9](?:[ -]?\d){9}(?!\d)/.test(text))add('preset-phone','phone');

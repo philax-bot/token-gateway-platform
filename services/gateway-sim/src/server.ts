@@ -25,7 +25,7 @@ const controlPlaneUrl = process.env.CONTROL_PLANE_URL ?? 'http://127.0.0.1:4001'
 const modelUrl = process.env.MODEL_URL ?? 'http://127.0.0.1:4010';
 const serviceToken = process.env.SERVICE_TOKEN ?? 'local-service-token';
 const timeouts = gatewayTimeouts(process.env);
-const controlPlaneTimeoutMs=Number(process.env.CONTROL_PLANE_RPC_TIMEOUT_MS??5000);
+const controlPlaneTimeoutMs=Number(process.env.CONTROL_PLANE_RPC_TIMEOUT_MS??15000);
 if(!Number.isSafeInteger(controlPlaneTimeoutMs)||controlPlaneTimeoutMs<1000||controlPlaneTimeoutMs>60000)throw Error('CONTROL_PLANE_RPC_TIMEOUT_MS must be 1000–60000');
 const webOrigin = process.env.WEB_ORIGIN ?? 'http://127.0.0.1:5173';
 const localWebOrigins = new Set(runtimeMode==='production'?[webOrigin]:[webOrigin, 'http://127.0.0.1:5173', 'http://localhost:5173']);

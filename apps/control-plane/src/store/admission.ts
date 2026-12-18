@@ -7,7 +7,7 @@ import {capacityTracked,capacityKeyFor,capacityPoolScopeId,effectiveUsageLimits,
 
 export const LEGACY_RESERVATION_AMOUNT=0.02;
 /** Initial reservation only; never used as a generation limit. Models may override it. */
-export const DEFAULT_ESTIMATED_OUTPUT_TOKENS=16384;
+export const DEFAULT_ESTIMATED_OUTPUT_TOKENS=4096;
 export const legacyAdmission=():AdmissionSnapshot=>({kind:'legacy_simulation',route:null,price:null,reservedAmount:LEGACY_RESERVATION_AMOUNT,estimatedTokens:0,scopes:[]});
 export function publicLogAdmission(admission:AdmissionSnapshot|null|undefined){
   if(!admission)return null;
@@ -135,7 +135,10 @@ function admissionForServiceBatch(state:AdmissionWorkspace|undefined,input:Autho
     }
   };
   if(!simulationPoolId){
-    append(`subject:${input.identity.subjectType}:${input.identity.subjectId}`,state.members.find(m=>m.id===input.identity.subjectId)?.limits);
+    // Applications are already bounded by their own `application:<id>` purpose scope;
+    // adding a `subject:application:<id>` scope looked up in `state.members` would always
+    // fall back to `state.settings.limits` and silently override custom/none app limits.
+    if(input.identity.subjectType==='employee')append(`subject:${input.identity.subjectType}:${input.identity.subjectId}`,state.members.find(m=>m.id===input.identity.subjectId)?.limits);
     append(purposeScope,purposeLimits);
   }
   append(`pool:${pool.id}`,pool.limits);

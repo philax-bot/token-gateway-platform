@@ -295,4 +295,23 @@ describe('trusted admission and immutable billing',()=>{
     const pending=await store.settle({...settlement,idempotencyKey:'missing-final-usage',cachedInputTokens:0,usageFinal:false});
     expect(pending.status).toBe('pending_review');expect(batch.availableAmount).toBe(9.9992);expect(store.ledgerEntries).toHaveLength(0);
   });
+  it('respects explicit application limits without shadowing them under enterprise defaults',async()=>{
+    const {store,state,request}=configured();
+    state.settings.limits={mode:'custom',concurrency:1,rpm:1,maxOutputTokens:128};
+    state.pools[0].limits={mode:'none'};state.services[0].limits={mode:'none'};state.services[0].mappings[0].limits={mode:'none'};
+    const app={id:'app-custom-limits',name:'高并发应用',description:'',ownerId:'employee-demo-001',organizationId:'org-demo',active:true,billingMode:'accounting' as const,range:{poolId:state.pools[0].id,mode:'follow' as const,definitionIds:[]},limits:{mode:'custom',concurrency:2,rpm:10,maxOutputTokens:2000} as import('@ai-gateway/contracts').UsageLimits};
+    state.applications.push(app);
+    const appIdentity={subjectType:'application' as const,subjectId:app.id,credentialId:'credential-app-custom',organizationId:'org-demo',projectId:null};
+    state.keys.push({id:'key-app-custom',credentialId:appIdentity.credentialId,name:'应用凭据',ownerId:'employee-demo-001',subjectType:'application',subjectId:app.id,purpose:'application',projectId:null,masked:'test',keyHash:'unit-only-app',status:'active',createdAt:new Date().toISOString(),expiresAt:'2099-01-01T00:00:00Z',lastUsedAt:null});
+    store.credentials.set('app-custom-key',{credentialId:appIdentity.credentialId,apiKey:'app-custom-key',identity:appIdentity,purpose:'application',active:true,modelIds:['test-model']});
+    store.quotaBatches.set('app-custom-batch',{id:'app-custom-batch',sourceType:'application_wallet',sourceId:app.id,organizationId:'org-demo',projectId:null,purpose:'application',totalAmount:0,availableAmount:0,modelIds:['test-model'],expiresAt:'2099-01-01T00:00:00Z',entitlementId:null,sourceBatchId:null,accounting:true});
+    const appReq=(maxOutputTokens=500)=>request({identity:appIdentity,purpose:'application',maxOutputTokens});
+    const first=await store.authorize(appReq(500)),second=await store.authorize(appReq(500)),third=await store.authorize(appReq(500));
+    expect(first.decision).toBe('allow');expect(second.decision).toBe('allow');expect(third.reasonCode).toBe('rate_limited');
+    expect(first.admission!.scopes.some(scope=>scope.id.includes(':subject:application:'))).toBe(false);
+    expect(first.admission!.route!.maxOutputTokens).toBe(500);
+    app.limits={mode:'none'};
+    const unlimited=await store.authorize(appReq(5000));
+    expect(unlimited.decision).toBe('allow');
+  });
 });

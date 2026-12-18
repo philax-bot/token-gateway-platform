@@ -49,16 +49,23 @@ function parseModelIds(value:string[]|string|null|undefined):string[]{
   return list.filter((item):item is string=>typeof item==='string'&&item.length>0&&item.length<=160);
 }
 
+function postgresPoolMax(raw:string|undefined):number{
+  if(raw===undefined||raw==='')return 30;
+  const value=Number(raw);
+  if(!Number.isSafeInteger(value)||value<5||value>200)throw new Error('DATABASE_POOL_MAX must be an integer between 5 and 200');
+  return value;
+}
+
 @Injectable()
 export class PostgresStore extends DemoStore implements OnModuleDestroy {
   async withClient<T>(work: (client: PoolClient) => Promise<T>): Promise<T> {
     const client = await this.pool.connect();
     try { return await work(client); } finally { client.release(); }
   }
-  private readonly pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 10,
+  private readonly pool = new Pool({ connectionString: process.env.DATABASE_URL, max: postgresPoolMax(process.env.DATABASE_POOL_MAX),
     options: ['-c lock_timeout=5000 -c statement_timeout=30000 -c idle_in_transaction_session_timeout=30000',databaseSchema(process.env)?`-c search_path=${databaseSchema(process.env)}`:process.env.PGOPTIONS].filter(Boolean).join(' '),
     application_name:process.env.PGAPPNAME??`atlas-control:${databaseSchema(process.env)??'default'}`,
-    keepAlive:true,keepAliveInitialDelayMillis:10000,connectionTimeoutMillis: 5000 });
+    keepAlive:true,keepAliveInitialDelayMillis:10000,connectionTimeoutMillis: 10000 });
   private readonly redis = process.env.REDIS_URL
     ? new Redis(process.env.REDIS_URL, { lazyConnect: true, maxRetriesPerRequest: 1, retryStrategy: () => null })
     : null;
@@ -182,12 +189,18 @@ export class PostgresStore extends DemoStore implements OnModuleDestroy {
             choices.push({batch:candidate,admission:quote.admission});
           }
         }
-        // Lock the union once, in the existing canonical order, before checking any route.
+        // Lock only scopes that enforce a cap or capacity isolation, in canonical order.
+        // Unlimited non-isolated scopes still record usage via sorted row-level upserts without serializing callers.
         const routingState=workspace.rows[0]?.payload as AdmissionWorkspace|undefined;
         const candidateScopeIds=[...new Set(choices.flatMap(choice=>choice.admission.scopes.map(scope=>scope.id)))];
+        const lockedScopeIds=new Set<string>();
+        for(const choice of choices)for(const scope of choice.admission.scopes){
+          if(scope.rpm!==undefined||scope.tpm!==undefined||scope.concurrency!==undefined)lockedScopeIds.add(scope.id);
+          if(scope.kind==='capacity-pool'){lockedScopeIds.add(scope.id);const parent=poolCounterSource(scope.id)?.parent;if(parent)lockedScopeIds.add(parent);}
+        }
         // The common hard scope serializes accounting for this source. Sibling scopes are read only.
         const readScopeIds=[...new Set([...candidateScopeIds,...capacityReadScopeIds(routingState,choices.map(choice=>choice.admission))])];
-        await this.lock(client,candidateScopeIds.map(id=>`limit:${id}`));
+        await this.lock(client,[...lockedScopeIds].map(id=>`limit:${id}`));
         const snapshot=await this.readCapacityCounters(client,readScopeIds);
         const windowStart=new Date(snapshot.windowStart),routingAt=Date.parse(snapshot.collectedAt);
         const counters=snapshot.rows.map(({scopeId,...row})=>({id:scopeId,...row}));
@@ -226,7 +239,7 @@ export class PostgresStore extends DemoStore implements OnModuleDestroy {
           response.decision = 'allow';response.admission=a; response.reservation = { reservationId,sourceType:b.source_type,sourceId:b.id,reservedAmount:a.reservedAmount,currency:'CNY',expiresAt };
           await client.query(`insert into reservations(reservation_id,request_id,idempotency_key,fingerprint,amount,batch_id,identity,purpose,model_id,created_at,expires_at,admission,retry_of_request_id)
             values($1,$2,$3,$4,$5,$6,$7,$8,$9,now(),$10,$11,$12)`, [reservationId,input.requestId,input.idempotencyKey,fingerprint,a.reservedAmount,b.id,input.identity,input.purpose,input.modelId,expiresAt,a,input.retryOfRequestId??null]);
-          const scopeIds=a.scopes.map(scope=>scope.id);
+          const scopeIds=[...new Set(a.scopes.map(scope=>scope.id))].sort();
           await client.query(`insert into admission_windows(scope_id,window_start,requests,tokens) select id,$2,1,$3 from unnest($1::text[]) s(id)
             on conflict(scope_id,window_start) do update set requests=admission_windows.requests+1,tokens=admission_windows.tokens+excluded.tokens`,[scopeIds,windowStart,a.estimatedTokens]);
           await client.query(`insert into reservation_limit_scopes(reservation_id,scope_id,window_start,estimated_tokens,expires_at)
@@ -258,7 +271,7 @@ export class PostgresStore extends DemoStore implements OnModuleDestroy {
         const known=settlementAmount(input,Number(r.amount),r.admission);
         if(previous.rows[0].response?.status==='pending_review'&&previous.rows[0].idempotency_key===`${input.requestId}:lease-expired`&&input.usageFinal===true&&input.inputTokens!==undefined&&input.outputTokens!==undefined&&!known.pending&&(known.billable||(input.outcome==='rejected_before_upstream'&&input.forwarded===false))){
           const recovered=await this.reconcileWithinBusinessTransaction({requestId:input.requestId,idempotencyKey:`${input.idempotencyKey}:recovered-final`,actorId:'system:data-plane-recovery',reason:known.billable?'迟到的完整上游用量，按原预占价格自动核对':'数据面持久化记录确认未转发，释放原预占',mode:known.billable?'confirm_usage':'release_hold',meteredUsage:input.meteredUsage,inputTokens:input.inputTokens,outputTokens:input.outputTokens,cachedInputTokens:input.cachedInputTokens,actualAmount:input.actualAmount},client);
-          if(!known.billable){const scopes=await client.query('select scope_id from reservation_limit_scopes where reservation_id=$1',[r.reservation_id]);await this.lock(client,scopes.rows.map(scope=>`limit:${scope.scope_id}`));await client.query(`update admission_windows w set tokens=greatest(0,w.tokens-(r.estimated_tokens-$2::bigint-$3::bigint)) from reservation_limit_scopes r where r.reservation_id=$1 and w.scope_id=r.scope_id and w.window_start=r.window_start`,[r.reservation_id,input.inputTokens,input.outputTokens]);}
+          if(!known.billable){const scopes=await client.query('select scope_id from reservation_limit_scopes where reservation_id=$1',[r.reservation_id]);await this.lock(client,scopes.rows.map(scope=>`limit:${scope.scope_id}`));await client.query('select 1 from admission_windows w join reservation_limit_scopes r on r.reservation_id=$1 and w.scope_id=r.scope_id and w.window_start=r.window_start order by w.scope_id,w.window_start for update',[r.reservation_id]);await client.query(`update admission_windows w set tokens=greatest(0,w.tokens-(r.estimated_tokens-$2::bigint-$3::bigint)) from reservation_limit_scopes r where r.reservation_id=$1 and w.scope_id=r.scope_id and w.window_start=r.window_start`,[r.reservation_id,input.inputTokens,input.outputTokens]);}
           await client.query('update call_logs set outcome=$1,completed_at=$2,latency_ms=$3,forwarded=coalesce($5,forwarded),usage_final=true,error_code=coalesce($6,error_code) where request_id=$4',[input.outcome,input.completedAt,Math.max(0,Math.min(2147483647,Date.parse(input.completedAt)-r.created_at.getTime())),input.requestId,input.forwarded??null,input.errorCode??null]);await client.query('commit');return recovered;
         }
         await client.query('commit');
@@ -286,6 +299,7 @@ export class PostgresStore extends DemoStore implements OnModuleDestroy {
       await this.lock(client,scopes.rows.map(scope=>`limit:${scope.scope_id}`));
       await client.query('update reservation_limit_scopes set active=false where reservation_id=$1',[r.reservation_id]);
       if(input.usageFinal!==false&&input.inputTokens!==undefined&&input.outputTokens!==undefined){
+        await client.query('select 1 from admission_windows w join reservation_limit_scopes r on r.reservation_id=$1 and w.scope_id=r.scope_id and w.window_start=r.window_start order by w.scope_id,w.window_start for update',[r.reservation_id]);
         await client.query(`update admission_windows w set tokens=greatest(0,w.tokens-(r.estimated_tokens-$2::bigint-$3::bigint))
           from reservation_limit_scopes r where r.reservation_id=$1 and w.scope_id=r.scope_id and w.window_start=r.window_start`,[r.reservation_id,input.inputTokens,input.outputTokens]);
       }
@@ -582,7 +596,7 @@ export class PostgresStore extends DemoStore implements OnModuleDestroy {
     if(!updated.rowCount)throw new ConflictException('original quota batch has insufficient funds or invalid balance');
     const response:SettlementResponse={requestId:input.requestId,status:result.billable?'settled':'released',billableState:result.billable?'confirmed':'not_billable',ledgerEntryId:`ledger-${randomUUID()}`};
     const priorUsage=(await client.query('select usage_final,input_tokens,output_tokens from call_logs where request_id=$1 for update',[input.requestId])).rows[0];
-    if(input.mode==='confirm_usage'){const scopes=await client.query('select scope_id from reservation_limit_scopes where reservation_id=$1',[r.reservation_id]);await this.lock(client,scopes.rows.map(scope=>`limit:${scope.scope_id}`));await client.query(`update admission_windows w set tokens=greatest(0,w.tokens-(case when $2::boolean then $3::bigint else r.estimated_tokens end)+$4::bigint) from reservation_limit_scopes r where r.reservation_id=$1 and w.scope_id=r.scope_id and w.window_start=r.window_start`,[r.reservation_id,priorUsage?.usage_final===true,Number(priorUsage?.input_tokens??0)+Number(priorUsage?.output_tokens??0),(input.inputTokens??0)+(input.outputTokens??0)]);}
+    if(input.mode==='confirm_usage'){const scopes=await client.query('select scope_id from reservation_limit_scopes where reservation_id=$1',[r.reservation_id]);await this.lock(client,scopes.rows.map(scope=>`limit:${scope.scope_id}`));await client.query('select 1 from admission_windows w join reservation_limit_scopes r on r.reservation_id=$1 and w.scope_id=r.scope_id and w.window_start=r.window_start order by w.scope_id,w.window_start for update',[r.reservation_id]);await client.query(`update admission_windows w set tokens=greatest(0,w.tokens-(case when $2::boolean then $3::bigint else r.estimated_tokens end)+$4::bigint) from reservation_limit_scopes r where r.reservation_id=$1 and w.scope_id=r.scope_id and w.window_start=r.window_start`,[r.reservation_id,priorUsage?.usage_final===true,Number(priorUsage?.input_tokens??0)+Number(priorUsage?.output_tokens??0),(input.inputTokens??0)+(input.outputTokens??0)]);}
     const changed=await client.query(`update call_logs set actual_amount=$1,billable_state=$2,
       input_tokens=case when $3 then $4 else input_tokens end,output_tokens=case when $3 then $5 else output_tokens end,
       cached_input_tokens=case when $3 then $6 else cached_input_tokens end,usage_final=case when $3 then true else usage_final end where request_id=$7 returning request_id`,[result.amount,response.billableState,input.mode==='confirm_usage',input.inputTokens??0,input.outputTokens??0,input.cachedInputTokens??0,input.requestId]);
