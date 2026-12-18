@@ -3,7 +3,11 @@ const base=(import.meta.env.VITE_CONTROL_PLANE_URL??'http://127.0.0.1:4001').rep
 export const controlPlaneBaseUrl=base;
 export const gatewayBaseUrl=(import.meta.env.VITE_GATEWAY_URL??'http://127.0.0.1:4000').replace(/\/+$/,'');
 export const openAiBaseUrl=`${gatewayBaseUrl}/v1`;
+export function gatewayErrorCode(raw:string):string|undefined{
+  try{return JSON.parse(raw)?.error?.code;}catch{return undefined;}
+}
 export function gatewayFailureMessage(raw:string):string{
+  if(gatewayErrorCode(raw)==='policy_stale')return '价格已更新，请核对最新预估费用后重试。';
   try{const type=JSON.parse(raw).error?.type;if(type==='video_cancellation_unavailable')return '取消请求尚未发送，当前服务连接暂不可用，请稍后重试。';if(type==='video_cancellation_unknown')return '取消结果尚未确认，请刷新任务状态；任务仍在生成时可重新请求取消。';if(type==='video_cancellation_rejected')return '供应商未接受取消请求，请核对任务状态后重试。';}catch{/* Other gateway errors retain their existing handling. */}
   try{const value=JSON.parse(raw),type=value.error?.type;if(['safety_policy_violation','guardrail_policy_stale','guardrail_unavailable'].includes(type))return (type==='safety_policy_violation'?'输入被企业安全策略拦截，未发送给模型，未扣费。请修改后重试。':type==='guardrail_policy_stale'?'安全策略已更新，请重试。':'安全检查暂不可用，请稍后重试。')+(value.requestId?' 请求编号：'+String(value.requestId):'');}catch{}return raw;
 }

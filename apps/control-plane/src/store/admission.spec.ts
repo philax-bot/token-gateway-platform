@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import type { AuthorizeRequest, Entitlement, Plan, SettlementRequest } from '@ai-gateway/contracts';
+import { describe, expect, it, vi } from 'vitest';
+import { DEEPSEEK_TIME_PRICING, pricingWindow, type AuthorizeRequest, type Entitlement, type Plan, type SettlementRequest } from '@ai-gateway/contracts';
 import { initialWorkspace } from '../platform/seed';
 import { DemoStore } from './demo.store';
 import { admissionForBatch,costForUsage,DEFAULT_ESTIMATED_OUTPUT_TOKENS } from './admission';
@@ -21,6 +21,34 @@ function configured(){
   return {store,state,batch,request};
 }
 describe('trusted admission and immutable billing',()=>{
+  it('locks independent user and upstream rates across a peak boundary and invalidates the old quote',async()=>{
+    vi.useFakeTimers({toFake:['Date']});
+    try{
+      vi.setSystemTime(new Date('2026-12-07T03:59:59Z'));
+      const {store,state,request}=configured(),mapping=state.services[0].mappings[0];
+      state.definitions[0].billingMultiplier=1.5;
+      mapping.costPrice={inputPrice:4,outputPrice:8,cachedInputPrice:0.8};
+      mapping.timePricing={baseline:DEEPSEEK_TIME_PRICING,cost:{...DEEPSEEK_TIME_PRICING,offPeakDates:['2026-12-07'],offPeakMultiplier:0.25}};
+      const input=request(),auth=await store.authorize(input),version=auth.admission!.price!.version;
+      expect(auth.admission).toMatchObject({reservedAmount:0.0012,price:{inputPrice:3,pricingWindow:{band:'peak'}},costPrice:{inputPrice:1,pricingWindow:{band:'off_peak'}}});
+
+      vi.setSystemTime(new Date('2026-12-07T04:00:00Z'));
+      expect((await store.authorize(request({expectedPriceVersion:version}))).reasonCode).toBe('policy_stale');
+      expect((await store.authorize(input)).admission).toEqual(auth.admission);
+      await store.settle({requestId:input.requestId,idempotencyKey:'time-pricing-finish',reservationId:auth.reservation!.reservationId,outcome:'completed',inputTokens:100,outputTokens:100,cachedInputTokens:20,usageFinal:true,forwarded:true,completedAt:new Date().toISOString()});
+      expect(store.callLogs.find(call=>call.requestId===input.requestId)).toMatchObject({actualAmount:0.000705,admission:{price:{version,pricingWindow:{band:'peak'}}}});
+      const report=aggregateUsage(store.callLogs,{to:new Date(Date.now()+1000).toISOString()},null,'Asia/Shanghai');
+      expect(report.totals.cost?.knownAmount).toBe(0.000284);
+      expect((await store.authorize(request())).admission!.price).toMatchObject({inputPrice:1.5,pricingWindow:{band:'off_peak'}});
+    }finally{vi.useRealTimers();}
+  });
+  it('resolves weekends, holidays and the inclusive start of each peak period in local time',()=>{
+    const rule={...DEEPSEEK_TIME_PRICING,offPeakDates:['2026-12-08']};
+    expect(pricingWindow(rule,new Date('2026-12-07T06:00Z')).band).toBe('peak');
+    expect(pricingWindow(rule,new Date('2026-12-07T10:00Z')).band).toBe('off_peak');
+    expect(pricingWindow(rule,new Date('2026-12-08T01:00Z')).band).toBe('off_peak');
+    expect(pricingWindow(rule,new Date('2026-12-12T01:00Z')).band).toBe('off_peak');
+  });
   it('freezes a model multiplier and independent cost across repricing, replay and settlement',async()=>{
     const {store,state,batch,request}=configured();
     state.definitions[0].billingMultiplier=1.5;

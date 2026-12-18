@@ -96,6 +96,7 @@ export function EnterpriseApp(){
   const workflowTaskOpener=useRef<HTMLElement|null>(null);
   const [detail,setDetail]=useState<{title:string;content:DetailContent}|null>(null),[secret,setSecret]=useState<{value:string;keyId:string|null}|null>(null),[purposeId,setPurposeId]=useState('personal');
   const [uiMode,setUiMode]=useUiDesign(),[paletteOpen,setPaletteOpen]=useState(false);
+  const [calendarReminderDismissed,setCalendarReminderDismissed]=useState(false);
   const messageRef=useRef<HTMLDivElement>(null),revealMessage=useRef(false);
   const [messageAction,setMessageAction]=useState<{label:string;page:string}|null>(null);
   useEffect(()=>{
@@ -154,7 +155,7 @@ export function EnterpriseApp(){
   },[data,operations,page,targetId]);
   function resetSession(){
     scrollPositions.current={};setOnlineModelRequest(undefined);
-    setData(null);setEditor(null);setWorkflowTask(null);setSecret(null);setDetail(null);setPurposeId('personal');setOperations(false);setPaletteOpen(false);setMenuOpen(false);setOpenTabs([]);setPage('home');setTargetId(null);setMessage('');setMessageAction(null);
+    setData(null);setEditor(null);setWorkflowTask(null);setSecret(null);setDetail(null);setPurposeId('personal');setOperations(false);setPaletteOpen(false);setMenuOpen(false);setOpenTabs([]);setPage('home');setTargetId(null);setMessage('');setMessageAction(null);setCalendarReminderDismissed(false);
     setPending(previous=>{previous?.resolve(null);return null;});
   }
   async function refresh(isCurrent:()=>boolean=()=>true){
@@ -289,6 +290,7 @@ export function EnterpriseApp(){
   const mountedTabs=isOps&&!desk?[{page,targetId}]:openTabs.some(tab=>tab.page===page)?openTabs:[...openTabs,{page,targetId}];
   const confirmationTitle=pending?.command.type==='approval.decide'?(pending.command.payload.decision==='approve'?'核对批准与生效影响':'核对驳回结果'):pending?.command.type==='approval.submit'?'核对本次申请':pending?.command.type==='retention.run'?'核对本次清理范围':pending?.command.type==='settings.retention'?'核对保留策略':pending?.command.type==='settings.update'?'核对企业设置':pending?.command.type==='distribution.execute'?String(pending.preview.impact.title):pending?.command.type==='keys.status'?`核对批量${pending.command.payload.status==='revoked'?'吊销':'停用'}名单`:pending?actions[pending.command.type]??'确认本次操作':'';
   const confirmationLabel=pending?.command.type==='approval.close'?'确认关闭申请':pending?.command.type==='approval.submit'?'确认提交申请':pending?.command.type==='approval.decide'?(pending.command.payload.decision==='approve'?'批准并生效':'确认驳回'):pending?.command.type==='retention.run'?`确认清理 ${retentionTotal((pending.preview.impact.retention as RetentionReport).eligible)} 条`:pending?.command.type==='settings.retention'?'确认保存策略':pending?.command.type==='settings.update'?'确认保存设置':pending?.command.type==='keys.status'?`确认${pending.command.payload.status==='revoked'?'吊销':'停用'} ${Number(pending.preview.impact.changedCount)} 把`:pending?.command.type==='save.organization'?Number(pending.preview.impact.totalAmount)>0?'确认调整并发放':'确认调整':'确认执行';
+  const calendarReminder=calendarReminderDismissed?undefined:d.pricingCalendarReminder;
   return <><ReviewBanner/><div className={`shell ${next?'shell-next':''} ${sidebar?'shell-sidebar':''} ${!isOps?'shell-personal':''}`}>
     {!isOps?<PersonalHeader actorName={d.actor.name} workspaceName={d.settings.name} admin={admin} page={page} notificationControl={notificationControl} primary={primaryEntries} secondary={secondaryEntries} mode={uiMode} onModeChange={changeUiMode} onNavigate={navigate} onOperations={()=>switchSpace(true)} onLogout={logout} onSearch={()=>setPaletteOpen(true)}/>:v4Shell?<>
       <V4TopBar actorName={d.actor.name} admin={admin} isOps={isOps} notificationControl={notificationControl} mode={uiMode} onModeChange={changeUiMode} onNavigateHome={()=>navigate(isOps?operationsLanding(d.actor):'home')} onSwitchSpace={switchSpace} onSearch={()=>setPaletteOpen(true)} onLogout={logout} menuOpen={menuOpen} onMenu={()=>setMenuOpen(true)} menuButtonRef={menuButtonRef} covered={narrow&&menuOpen}/>
@@ -316,6 +318,13 @@ export function EnterpriseApp(){
       </div>
     </main>
     {docked&&<div className={`${v4Shell?'v4-backdrop':'v3-backdrop'} ${menuOpen?'open':''}`} onClick={closeMenu} aria-hidden="true"/>}
+    {calendarReminder&&!editor&&!pending&&!detail&&!secret&&<Modal title={`${calendarReminder.year} 年计费日历提醒`} onClose={()=>setCalendarReminderDismissed(true)} footer={<>
+      <button type="button" className="ghost" onClick={()=>setCalendarReminderDismissed(true)}>稍后查看</button>
+      <button type="button" className="primary" onClick={()=>{setCalendarReminderDismissed(true);setOperations(true);navigate('settings','pricing-calendars');}}>查看计费日历</button>
+    </>}>
+      {calendarReminder.published+calendarReminder.pending+calendarReminder.missing>0?<p>已发布 <strong>{calendarReminder.published}</strong> 份，待核对 <strong>{calendarReminder.pending}</strong> 份，缺少次年数据 <strong>{calendarReminder.missing}</strong> 份。</p>:<p>尚未配置企业计费日历。</p>}
+      <p>北京时间 12 月 30 日，仍待核对的次年日历将自动发布。管理员可提前核对并发布。</p>
+    </Modal>}
     <AlertWatcher enabled={isOps&&hasPermission(d.actor,'monitoring.write')&&['overview','monitoring'].includes(page)&&!editor&&!pending&&!detail&&!secret} run={run} onOpen={()=>{setOperations(true);setPage('monitoring');}}/>
     {editor&&<EditorFlow key={editor.title} editor={editor} data={d} run={run} refresh={refresh} onClose={()=>setEditor(null)} onServiceVerification={serviceVerification}/>}
     {providerPick&&<ProviderPicker data={d} onClose={()=>setProviderPick(null)} onPick={providerId=>{const pick=providerPick.onPick;setProviderPick(null);pick(providerId);}}/>}

@@ -3,6 +3,7 @@ import type {AuditEntry,AuditPage,AuditQuery,AuditRecord,PlatformCommand,Workspa
 import {hash} from './validation';
 
 const actionNames:Record<string,string>={
+  'pricing.calendar.save':'保存计费日历设置','pricing.calendar.sync':'同步计费日历','pricing.calendar.import':'导入计费日历','pricing.calendar.publish':'发布计费日历',
   'workspace.bootstrap':'首次安装','save.organization':'保存组织','organization.impact':'核对组织影响','save.member':'保存成员','import.members':'导入成员',
   'save.provider':'保存供应商','delete.provider':'删除供应商','save.definition':'保存模型定义','save.service':'保存模型服务','service.verify':'验证模型连接','service.endpoint_changed':'记录上游地址变更','save.pool':'调整模型池','save.plan':'保存开通方案','save.rule':'保存自动开通规则',
   'auto.apply':'为现有成员应用规则','distribution.execute':'执行开通或发放','entitlement.grant':'授予使用权益','entitlement.stop':'停止后续发放','entitlement.revoke':'撤销使用权益','quota.monthly_grant':'发放月度额度',
@@ -13,7 +14,7 @@ const actionNames:Record<string,string>={
   'key.issue':'签发密钥','key.status':'调整密钥状态','keys.status':'批量调整密钥','settings.update':'调整企业设置','settings.retention':'调整保留策略','retention.run':'清理运行辅助记录','notification.read':'读取站内通知','notification.read_all':'批量标记通知已读','periodic.run':'检查周期发放','usage.reconcile':'核对调用费用',
   'credential.save':'维护上游凭据','pricing.update':'调整模型计价','save.shared-capacity':'登记或调整共享容量','alert.silence':'调整告警静默','notification.channel.save':'配置通知接收端','notification.delivery.retry':'重试通知投递','save.alert-rule':'保存告警规则','alert.ack':'知晓告警','alert.opened':'触发业务告警','alert.recovered':'恢复业务告警','alert.collection_opened':'记录采集故障','alert.collection_recovered':'记录采集恢复',
 };
-const systems:Record<string,string>={system:'系统','system:monthly':'周期发放任务','system:monitor':'监控任务','system:retention':'保留策略任务'};
+const systems:Record<string,string>={system:'系统','system:monthly':'周期发放任务','system:monitor':'监控任务','system:retention':'保留策略任务','system:pricing-calendar':'年度计费日历任务'};
 const record=(value:unknown):Record<string,unknown>=>value&&typeof value==='object'&&!Array.isArray(value)?value as Record<string,unknown>:{};
 const string=(value:unknown)=>typeof value==='string'?value:'';
 const labels:Record<string,string>={pending:'待审批',approved:'已批准待生效',effective:'已生效',failed:'执行失败',rejected:'已驳回',withdrawn:'已撤回',closed:'已关闭',active:'已启用',disabled:'已停用',revoked:'已吊销',ended:'已结束',paused:'已暂停',passed:'验证通过',unverified:'尚未验证',manual:'手动开通',automatic:'自动开通',approval:'审批开通'};

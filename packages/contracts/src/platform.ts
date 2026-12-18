@@ -36,6 +36,7 @@ export interface OriginalServicePrice {currency:'USD';yuanPerDollar:number;amoun
 export interface ServiceModel {
   /** Prices used for admission and settlement are CNY; operator-entered USD and its locked rate are retained here. */
   originalPricing?:Partial<Record<ServicePriceTarget,OriginalServicePrice>>;
+  timePricing?: Partial<Record<ServicePriceTarget, import('./time-pricing.js').TimePricing>>;
   meter?:import('./model-kinds.js').MeterPrice;
   costPrice?: { inputPrice:number; outputPrice:number; cachedInputPrice:number } | null;
   definitionId: string; upstreamModel: string; inputPrice: number | null; outputPrice: number | null;
@@ -125,6 +126,7 @@ export interface Distribution {
 export interface Session { tokenHash: string; memberId: string; createdAt: string; expiresAt: string }
 export interface WorkspaceSettings { name: string; timezone: 'Asia/Shanghai'; personalDefaultPoolId: string | null; projectDefaultPoolId: string | null; limits: UsageLimits; retentionDays: number; retentionAutomatic?:boolean; yuanPerDollar?:number|null }
 export interface WorkspaceState {
+  pricingCalendars?:import('./pricing-calendar.js').PricingCalendar[];
   sharedCapacities?:SharedCapacity[];
   upstreamCredentials?:import('./upstream-credentials.js').UpstreamCredential[];
   providers?:import('./model-kinds.js').ModelProvider[];
@@ -217,6 +219,8 @@ export interface PurposeView {
   catalogModels?:PurposeView['models'];
 }
 export interface PlatformSnapshot {
+  pricingCalendars?:import('./pricing-calendar.js').PricingCalendarOption[];
+  pricingCalendarReminder?:import('./pricing-calendar.js').PricingCalendarReminder;
   notificationChannels?:import('./notifications.js').WebhookChannel[];
   upstreamCredentials?:import('./upstream-credentials.js').PublicUpstreamCredential[];
   providers?:import('./model-kinds.js').ModelProvider[];

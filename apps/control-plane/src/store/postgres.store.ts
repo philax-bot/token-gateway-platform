@@ -175,8 +175,9 @@ export class PostgresStore extends DemoStore implements OnModuleDestroy {
         let candidateReason:AuthorizeResponse['reasonCode']='no_quota';
         let candidateLimits:AuthorizeResponse['requestLimits'];
         const choices:{batch:QuotaBatchRow;admission:AdmissionSnapshot}[]=[];
+        const pricingAt=new Date();
         for(const candidate of batches.rows as QuotaBatchRow[]){
-          for(const quote of admissionOptionsForBatch(workspace.rows[0]?.payload as AdmissionWorkspace|undefined,input,{sourceId:candidate.source_id,purpose:candidate.purpose,projectId:candidate.project_id,entitlementId:candidate.entitlement_id})){
+          for(const quote of admissionOptionsForBatch(workspace.rows[0]?.payload as AdmissionWorkspace|undefined,input,{sourceId:candidate.source_id,purpose:candidate.purpose,projectId:candidate.project_id,entitlementId:candidate.entitlement_id},false,pricingAt)){
             if(quote.reason){candidateReason=quote.reason;candidateLimits=quote.requestLimits;continue;}eligible++;
             choices.push({batch:candidate,admission:quote.admission});
           }

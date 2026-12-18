@@ -5,6 +5,7 @@ export type CatalogStage='disabled'|'unconfigured'|'source_unavailable'|'price_u
 export interface CatalogSource {
   serviceId:string;serviceName:string;active:boolean;verification:ModelService['verification'];
   upstreamModel:string;prices:Pick<ServiceModel,'inputPrice'|'outputPrice'|'cachedInputPrice'>;
+  timePricing?:ServiceModel['timePricing'];
   meter?:MeterPrice;priced:boolean;poolIds:string[];openPoolIds:string[];
   protocols?:import('./protocol.js').ServiceProtocolCapabilities['mappings'][string];
 }
@@ -22,7 +23,7 @@ export function modelCatalog(data:{definitions:ModelDefinition[];services:ModelS
       const pools=data.pools.filter(p=>p.entries.some(e=>e.definitionId===definition.id&&e.serviceId===service.id));
       const provider=modelProviders(data.providers).find(p=>p.id===(service.providerId??'openai-compatible')),active=service.active&&!!provider?.active&&provider.kinds.includes(definition.kind??'chat');
       const openPoolIds=definition.active&&active&&service.verification==='passed'&&priced?pools.filter(p=>p.entries.some(e=>e.definitionId===definition.id&&e.serviceId===service.id&&e.open)).map(p=>p.id):[];
-      return [{serviceId:service.id,serviceName:service.name,active,verification:service.verification,upstreamModel:mapping.upstreamModel,prices,meter:mapping.meter?{...mapping.meter,price:mapping.meter.price*(definition.billingMultiplier??1)}:undefined,priced,poolIds:pools.map(p=>p.id),openPoolIds,protocols:service.protocolCapabilities?.configVersion===service.configVersion?service.protocolCapabilities.mappings[definition.id]:undefined}];
+      return [{serviceId:service.id,serviceName:service.name,active,verification:service.verification,upstreamModel:mapping.upstreamModel,prices,timePricing:mapping.timePricing,meter:mapping.meter?{...mapping.meter,price:mapping.meter.price*(definition.billingMultiplier??1)}:undefined,priced,poolIds:pools.map(p=>p.id),openPoolIds,protocols:service.protocolCapabilities?.configVersion===service.configVersion?service.protocolCapabilities.mappings[definition.id]:undefined}];
     });
     const verified=sources.some(s=>s.active&&s.verification==='passed'),openPoolIds=[...new Set(sources.flatMap(s=>s.openPoolIds))];
     const stage:CatalogStage=!definition.active?'disabled':!sources.length?'unconfigured':!verified?'source_unavailable':!sources.some(s=>s.active&&s.verification==='passed'&&s.priced)?'price_unknown':!openPoolIds.length?'ready_unopened':'open';
@@ -40,5 +41,9 @@ export function filterModelCatalog(rows:CatalogModel[],filter:CatalogFilter):Cat
 }
 
 export function catalogPriceRange(row:CatalogModel,field:keyof CatalogSource['prices']):{min:number;max:number}|null{
-  const values=row.sources.filter(s=>s.priced&&!s.meter).map(s=>s.prices[field]!);return values.length?{min:Math.min(...values),max:Math.max(...values)}:null;
+  const values=row.sources.filter(s=>s.priced&&!s.meter).flatMap(source=>{
+    const price=source.prices[field]!,rule=source.timePricing?.baseline;
+    return rule?[price*rule.offPeakMultiplier,price*rule.peakMultiplier]:[price];
+  });
+  return values.length?{min:Math.min(...values),max:Math.max(...values)}:null;
 }

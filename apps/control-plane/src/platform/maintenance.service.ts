@@ -4,13 +4,14 @@ import { WorkspaceRepository } from './workspace.repository';
 import { hasPeriodicWork, runPeriodic, syncResources } from './domain';
 import { MonitoringService } from './monitoring.service';
 import {retentionDue,scheduledRetention} from './retention';
+import {PricingCalendarService} from './pricing-calendar.service';
 
 @Injectable()
 export class MaintenanceService implements OnApplicationBootstrap,OnModuleDestroy {
   private timer:ReturnType<typeof setInterval>|undefined;
   private active:Promise<{issued:number;expired:number}>|null=null;
   private readonly state:{lastRunAt:string|null;lastSuccessAt:string|null;error:string|null}={lastRunAt:null,lastSuccessAt:null,error:null};
-  constructor(private readonly repository:WorkspaceRepository,private readonly store:DemoStore,@Optional() private readonly monitoring?:MonitoringService){}
+  constructor(private readonly repository:WorkspaceRepository,private readonly store:DemoStore,@Optional() private readonly monitoring?:MonitoringService,@Optional() private readonly calendars?:PricingCalendarService){}
   onApplicationBootstrap(){
     if(process.env.MAINTENANCE_DISABLED==='true')return;
     // Background collection/periodic work must not hold Nest's listen barrier.
@@ -33,7 +34,11 @@ export class MaintenanceService implements OnApplicationBootstrap,OnModuleDestro
         for(const reservation of reservations)await this.store.settle({...reservation,idempotencyKey:`${reservation.requestId}:lease-expired`,outcome:'partial',usageFinal:false,inputTokens:0,outputTokens:0,cachedInputTokens:0,actualAmount:0,completedAt:new Date().toISOString()});
       }catch(error){failure=error;}
       try{await this.monitoring?.evaluate();await this.monitoring?.deliverNotifications?.();}catch(error){failure??=error;}
-      try{if(retentionDue(await this.repository.readMaintenance()))await this.repository.transact(async tx=>scheduledRetention(tx.state),{incrementRevision:false,runtimeOnly:true,diagnosticContext:'retention'});}catch(error){failure??=error;}
+      try{
+        const state=await this.repository.readMaintenance();
+        if(retentionDue(state))await this.repository.transact(async tx=>scheduledRetention(tx.state),{incrementRevision:false,runtimeOnly:true,diagnosticContext:'retention'});
+        await this.calendars?.syncDue(state.pricingCalendars??[]);
+      }catch(error){failure??=error;}
       if(failure)throw failure;
       this.state.lastSuccessAt=new Date().toISOString();this.state.error=null;
       return {issued,expired};

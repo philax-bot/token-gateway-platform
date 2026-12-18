@@ -11,8 +11,8 @@ type Probe='basic'|'stream'|'tools'|'actual';
 const prompt='Connection validation';
 const rerankDocuments=[prompt,'Another document'];
 
-function diagnosticPrice(service:ModelService,mapping:ModelService['mappings'][number]):PriceSnapshot|null {
-  if(!mapping.meter)return verificationPrice(service.id,service.configVersion,mapping);
+function diagnosticPrice(service:ModelService,mapping:ModelService['mappings'][number],calendars:WorkspaceState['pricingCalendars']):PriceSnapshot|null {
+  if(!mapping.meter)return verificationPrice(service.id,service.configVersion,mapping,calendars);
   if(mapping.meter.costPrice===null||mapping.meter.costPrice===undefined)return null;
   return {version:`acceptance-${service.id}-${service.configVersion}`,currency:'CNY',unit:mapping.meter.unit,inputPrice:0,outputPrice:0,cachedInputPrice:0,meter:{unit:mapping.meter.unit,price:mapping.meter.costPrice,multiplier:1}};
 }
@@ -31,7 +31,7 @@ export async function runModelAcceptance(state:WorkspaceState,store:DemoStore,ac
   if(!['localhost','127.0.0.1','[::1]'].includes(target.hostname)&&process.env.ALLOW_UPSTREAM_VALIDATION!=='true')throw new ForbiddenException('external model requests require explicit environment enablement');
   if(typeof input.maxCost!=='number'||!Number.isFinite(input.maxCost)||input.maxCost<0||input.maxCost>1e6)throw new BadRequestException('a diagnostic cost cap is required');
   if(typeof input.idempotencyKey!=='string'||input.idempotencyKey.length<8||input.idempotencyKey.length>160)throw new BadRequestException('idempotency key required');
-  const price=diagnosticPrice(service,mapping);
+  const price=diagnosticPrice(service,mapping,state.pricingCalendars);
   if(!price)throw new BadRequestException('请先在模型服务的“调整计价”中补齐当前模型的上游成本价，再执行验收；免费请填 0。');
   const quantity=mapping.meter?.unit==='per_1000_characters'?prompt.length:1;
   const inputText=kind==='rerank'?prompt+'\n'+rerankDocuments.join('\n'):kind==='asr'?'':prompt;

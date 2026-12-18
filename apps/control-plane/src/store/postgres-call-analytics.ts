@@ -38,9 +38,10 @@ with window_rows as materialized (
     when forwarded is true and usage_final=true and admission->'costPrice'->'meter' is not null and metered_usage is not null and metered_usage->>'unit'=admission->'costPrice'->'meter'->>'unit' then
       ceil((metered_usage->>'quantity')::numeric * (admission->'costPrice'->'meter'->>'price')::numeric * 1000000 / case when metered_usage->>'unit'='per_1000_characters' then 1000 else 1 end)/1000000
     when forwarded is true and usage_final = true and jsonb_typeof(admission->'costPrice') = 'object' then
-      ceil(((input_tokens-cached_input_tokens)::numeric * (admission->'costPrice'->>'inputPrice')::numeric
-        + output_tokens::numeric * (admission->'costPrice'->>'outputPrice')::numeric
-        + cached_input_tokens::numeric * (admission->'costPrice'->>'cachedInputPrice')::numeric)) / 1000000
+      ceil(((input_tokens-cached_input_tokens)::numeric * coalesce(admission#>>'{costPrice,billing,base,inputPrice}',admission#>>'{costPrice,inputPrice}')::numeric
+        + output_tokens::numeric * coalesce(admission#>>'{costPrice,billing,base,outputPrice}',admission#>>'{costPrice,outputPrice}')::numeric
+        + cached_input_tokens::numeric * coalesce(admission#>>'{costPrice,billing,base,cachedInputPrice}',admission#>>'{costPrice,cachedInputPrice}')::numeric)
+        * coalesce((admission#>>'{costPrice,billing,timeMultiplier}')::numeric,1)) / 1000000
     else null end as request_cost
   from call_logs
   where completed_at >= $1::timestamptz

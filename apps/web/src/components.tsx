@@ -11,7 +11,7 @@ export interface RelatedResource {kind:'definition'|'service'|'pool'|'plan'|'org
 
 type FieldOption={value:string;label:string;detail?:string};
 export interface FieldSpec {
-  key:string;label:string;type?:'choice'|'text'|'number'|'date'|'datetime'|'select'|'multiple'|'person'|'textarea'|'password'|'import'|'file';required?:boolean;help?:string;
+  key:string;label:string;type?:'choice'|'text'|'number'|'date'|'datetime'|'time'|'timeRanges'|'select'|'multiple'|'person'|'textarea'|'password'|'import'|'file';required?:boolean;help?:string;
   person?:PersonSource&{multiple?:boolean;initialPeople?:PersonSummary[]};
   suffix?:string;
   accept?:string;maxBytes?:number;onFile?:(file:File|null)=>void;
@@ -21,6 +21,7 @@ export interface FieldSpec {
   step?:string;
   min?:number;
   max?:number;
+  maxItems?:number;
   requiredWhen?:(values:FormValues)=>boolean;
   block?:string;
   group?:string;
@@ -116,6 +117,7 @@ export function Field({spec,value,onChange}:{spec:FieldSpec;value:string|string[
   const multiple=Array.isArray(value)?value:[];
   const ordinaryInput=<input {...common} aria-describedby={[helpId,spec.suffix?`${id}-suffix`:undefined].filter(Boolean).join(' ')||undefined}
     type={spec.type??'text'} step={spec.type==='number'?spec.step??'0.000001':undefined} min={spec.min} max={spec.max} value={String(value)} onChange={event=>onChange(event.target.value)}/>;
+  if(spec.type==='timeRanges')return <TimeRanges spec={spec} value={multiple} onChange={onChange}/>;
   return <div className={`form-field ${['textarea','import','multiple','person'].includes(spec.type??'')?'wide':''}`}>
     {spec.type==='choice'?<span id={labelId}>{spec.label}{spec.required&&' *'}</span>:spec.type==='multiple'?<label id={labelId} htmlFor={id} className="field-label">{spec.label}{spec.required&&<span className="required"> *</span>}</label>:<label htmlFor={id}>{spec.label}{spec.required&&<span className="required"> *</span>}</label>}
     {spec.type==='person'?<PersonPicker id={id} label={`选择${spec.label}`} value={spec.person?.multiple?multiple:typeof value==='string'&&value?[value]:[]} multiple={spec.person?.multiple} required={spec.required} source={{scope:spec.person?.scope??'directory',projectId:spec.person?.projectId,excludeIds:spec.person?.excludeIds}} initialPeople={spec.person?.initialPeople} onChange={ids=>onChange(spec.person?.multiple?ids:ids[0]??'')}/>:spec.type==='choice'?<div role="radiogroup" aria-labelledby={labelId} aria-describedby={helpId}>{spec.options?.map(option=><label className={`plan-choice${option.detail&&value===option.value?' selected':''}`} key={option.value}><input type="radio" name={id} required={spec.required} checked={value===option.value} value={option.value} onChange={()=>onChange(option.value)}/><span>{option.detail?<><strong>{option.label}</strong><small className="cell-help">{option.detail}</small></>:option.label}</span></label>)}</div>:spec.type==='multiple'?<MultiSelect id={id} labelId={labelId} helpId={helpId} options={spec.options??[]} value={multiple} onChange={onChange} required={spec.required} emptyOptionsLabel={spec.emptyOptionsLabel}/>:spec.type==='select'?<select id={id} required={spec.required} aria-describedby={helpId} value={String(value)} onChange={event=>onChange(event.target.value)}>
@@ -123,6 +125,39 @@ export function Field({spec,value,onChange}:{spec:FieldSpec;value:string|string[
     </select>:spec.type==='file'?<><input {...common} type="file" accept={spec.accept} onChange={event=>{const file=event.target.files?.[0]??null;setFileError('');if(file&&spec.maxBytes&&file.size>spec.maxBytes){setFileError(`文件最多 ${Math.floor(spec.maxBytes/1048576)} MiB`);event.target.value='';spec.onFile?.(null);onChange('');return;}spec.onFile?.(file);onChange(file?.name??'');}}/>{fileError&&<small role="alert">{fileError}</small>}</>:spec.type==='import'?<><input type="file" aria-label="选择 CSV 或 TSV 成员文件" accept=".csv,.tsv,.txt" onChange={event=>{const file=event.target.files?.[0];if(!file)return;setFileError('');if(file.size>1048576){setFileError('文件最多 1 MiB');return;}void file.text().then(onChange).catch(()=>setFileError('读取文件失败，请使用 UTF-8 文本'));}}/><textarea {...common} rows={8} value={String(value)} onChange={event=>onChange(event.target.value)}/>{fileError&&<small role="alert">{fileError}</small>}</>:spec.type==='textarea'?<textarea {...common} rows={3} value={String(value)} onChange={event=>onChange(event.target.value)}/>:spec.type==='password'?<PasswordInput id={id} value={String(value)} required={spec.required} describedBy={helpId} autoComplete="new-password" onChange={value=>onChange(value)}/>:spec.type==='date'||spec.type==='datetime'?<DateField id={id} helpId={helpId} value={String(value)} mode={spec.type} required={spec.required} onChange={value=>onChange(value)}/>:spec.suffix?<div className="field-affix">{ordinaryInput}<span id={`${id}-suffix`}>{spec.suffix}</span></div>:ordinaryInput}
     {spec.help&&<small id={helpId}>{spec.help}</small>}
   </div>;
+}
+
+function TimeRanges({spec,value,onChange}:{spec:FieldSpec;value:string[];onChange:(value:string[])=>void}){
+  const group=useRef<HTMLFieldSetElement>(null),helpId=useId();
+  const ranges=value.length?value:['-'];
+  const maxItems=spec.maxItems??12;
+  const atLimit=ranges.length>=maxItems;
+
+  function change(index:number,side:'start'|'end',time:string){
+    const [start,end]=ranges[index].split('-');
+    const range=side==='start'?`${time}-${end??''}`:`${start}-${time==='00:00'?'24:00':time}`;
+    onChange(ranges.map((current,i)=>i===index?range:current));
+  }
+  function focusStart(index:number){
+    requestAnimationFrame(()=>group.current?.querySelectorAll<HTMLInputElement>('input[type="time"]')[index*2]?.focus());
+  }
+
+  return <fieldset ref={group} className="editor-fields" aria-describedby={spec.help?helpId:undefined}>
+    <legend>{spec.label}{spec.required&&<span className="required"> *</span>}</legend>
+    {ranges.map((range,index)=>{
+      const [start,end]=range.split('-');
+      return <div className="editor-block" key={index}>
+        <div className="form-grid">
+          <Field spec={{key:`${spec.key}:${index}:start`,label:`开始时间${ranges.length>1?`（第 ${index+1} 段）`:''}`,type:'time',required:spec.required}} value={start} onChange={time=>change(index,'start',String(time))}/>
+          <Field spec={{key:`${spec.key}:${index}:end`,label:`结束时间${ranges.length>1?`（第 ${index+1} 段）`:''}`,type:'time',required:spec.required}} value={end==='24:00'?'00:00':end??''} onChange={time=>change(index,'end',String(time))}/>
+        </div>
+        {ranges.length>1&&<button type="button" className="link-button" aria-label={`移除第 ${index+1} 段`} onClick={()=>{onChange(ranges.filter((_,i)=>i!==index));focusStart(Math.min(index,ranges.length-2));}}>移除</button>}
+      </div>;
+    })}
+    <button type="button" className="ghost" disabled={atLimit} onClick={()=>{onChange([...ranges,'-']);focusStart(ranges.length);}}>＋ 添加时段</button>
+    {atLimit&&<p className="secondary" role="status">最多可添加 {maxItems} 个时段。</p>}
+    {spec.help&&<p className="secondary" id={helpId}>{spec.help}</p>}
+  </fieldset>;
 }
 function MultiSelect({id,labelId,helpId,options,value,onChange,required,emptyOptionsLabel}:{
   id:string;labelId:string;helpId?:string;options:{value:string;label:string}[];value:string[];onChange:(value:string[])=>void;required?:boolean;emptyOptionsLabel?:string;

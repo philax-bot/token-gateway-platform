@@ -19,7 +19,7 @@ function providerPresets(providerId:string,docsUrl:string,entries:readonly Prese
 const dashscopeChat='https://help.aliyun.com/zh/model-studio/text-generation-model/';
 const dashscopeEmbedding='https://help.aliyun.com/en/model-studio/embedding-interfaces-compatible-with-openai';
 const tencentModels='https://cloud.tencent.com/document/product/1823/130051';
-const tencentPricing='https://cloud.tencent.com/product/tokenhub';
+const tencentPricing='https://cloud.tencent.com/document/product/1823/130055/';
 const mimoModels='https://mimo.mi.com/docs/en-US/quick-start/model';
 const mimoFlash='https://mimo.mi.com/models/en-US/mimo-v2.6-flash';
 const glmFlash='https://docs.bigmodel.cn/cn/guide/models/vlm/glm-5.3-flash';
@@ -126,22 +126,131 @@ export const OFFICIAL_MODEL_PRESETS:readonly OfficialModelPreset[]=[
 
 export const officialModelPresetId=(preset:OfficialModelPreset)=>`${preset.providerId}:${preset.upstreamModel}`;
 
-function tokenReference(providerId:string,upstreamModel:string,currency:ModelReferencePrice['currency'],sourceUrl:string,prices:[number,number,number],conditions?:string,checkedOn='2026-11-26'):ModelReferencePrice{
-  const [inputPrice,outputPrice,cachedInputPrice]=prices;
-  return {providerId,upstreamModel,currency,sourceUrl,checkedOn,conditions,unit:'tokens',inputPrice,outputPrice,cachedInputPrice};
+type TokenQuote = readonly [upstreamModel:string,input:number,output:number,cached?:number|null,conditions?:string,source?:string];
+const checkedOn='2026-12-03';
+
+function cnyTokens(providerId:string,sourceUrl:string,entries:readonly TokenQuote[],defaultConditions?:string):ModelReferencePrice[]{
+  return entries.map(([upstreamModel,inputPrice,outputPrice,cachedInputPrice=null,conditions=defaultConditions,source=sourceUrl])=>({
+    providerId,upstreamModel,sourceUrl:source,checkedOn,conditions,currency:'CNY',unit:'tokens',inputPrice,outputPrice,cachedInputPrice,
+  }));
+}
+
+function cnyImage(providerId:string,upstreamModel:string,sourceUrl:string,price:number,conditions?:string):ModelReferencePrice{
+  return {providerId,upstreamModel,sourceUrl,checkedOn,conditions,currency:'CNY',unit:'per_image',price};
 }
 
 const deepseekPricing='https://api-docs.deepseek.com/zh-cn/quick_start/pricing/';
-const kimiPricing='https://platform.kimi.com/';
+const kimiPricing='https://platform.kimi.com/docs/pricing/chat';
+const zhipuPricing='https://docs.bigmodel.cn/cn/guide/start/pricing';
+const aliyunPricing='https://help.aliyun.com/zh/model-studio/model-pricing';
+const arkPricing='https://docs.volcengine.com/docs/ark/model-pricing?lang=zh';
+const baiduPricing='https://cloud.baidu.com/doc/qianfan/s/wmh4sv6ya';
+const minimaxPricing='https://platform.minimax.cn/docs/pricing/overview';
+const siliconflowPricing='https://www.siliconflow.cn/pricing';
+const stepfunPricing='https://platform.stepfun.com/docs/zh/guides/pricing/details';
+const sparkPricing='https://maas.xfyun.cn/modelSquare?ch=MaaS-jgkol-6B2D';
+const openaiPricing='https://developers.openai.com/api/docs/pricing';
+
+const usdToCny=6.7079;
+const toCny=(usd:number)=>Number((usd*usdToCny).toFixed(6));
+const openaiRate='估算采用中国外汇交易中心 2026-12-02 美元兑人民币中间价 6.7079。';
+const deepseekPeak='北京时间工作日 9:00–12:00 和 14:00–18:00 高峰价。其余时段和中国法定节假日按半价。';
+const baiduPeak='北京时间 8:00–22:00 高峰价，22:00–次日 8:00 按半价。';
+const aliyunBeijing='华北2（北京）在线推理。';
+const arkText='按量在线推理，非音频输入。缓存存储另计。';
+const inputOnly='仅按输入 Token 计费。';
+
 export const OFFICIAL_MODEL_REFERENCE_PRICES:readonly ModelReferencePrice[]=[
-  tokenReference('deepseek','deepseek-flash','CNY',deepseekPricing,[2,8,0.04],'高峰价。空闲时段为高峰价的一半。','2026-12-03'),
-  tokenReference('deepseek','deepseek-v4-pro','CNY',deepseekPricing,[9,27,0.3],'高峰价。空闲时段为高峰价的一半。','2026-12-03'),
-  tokenReference('kimi','kimi-k3.1-pro','CNY',kimiPricing,[13,68,1.3],'标准推理。缓存写入 ¥13 / 百万 Token，按厂商缓存规则另计。'),
-  tokenReference('kimi','kimi-k3','CNY',kimiPricing,[20,100,2],'标准推理。缓存写入 ¥20 / 百万 Token，按厂商缓存规则另计。'),
-  tokenReference('openai','gpt-5.4','USD','https://developers.openai.com/api/docs/models/gpt-5.4',[2.5,15,0.25],'标准文本价。超过 272K 输入的请求、Batch 和区域处理另有口径。'),
-  tokenReference('openai','gpt-5.4-mini','USD','https://developers.openai.com/api/docs/models/gpt-5.4-mini',[0.75,4.5,0.075],'标准文本价。Batch 和区域处理另有口径。'),
-  tokenReference('tencent','hy4','CNY',tencentPricing,[6,18,0.3],'广州地区在线推理按需价格。','2026-12-03'),
-  tokenReference('tencent','hy4-flash','CNY',tencentPricing,[0.5,2,0.02],'广州地区在线推理按需价格。','2026-12-03'),
-  tokenReference('tencent','hy3','CNY',tencentPricing,[1,4,0.25],'广州地区在线推理按需价格。','2026-12-03'),
-  tokenReference('xiaomi','mimo-v2.6-flash','CNY',mimoFlash,[1,2,0.02],'按量 API 文本价。','2026-12-03'),
+  ...cnyTokens('deepseek',deepseekPricing,[
+    ['deepseek-flash',2,8,0.04],
+    ['deepseek-v4-pro',9,27,0.3],
+  ],deepseekPeak),
+  ...cnyTokens('kimi',kimiPricing,[
+    ['kimi-k3.1-pro',13,68,1.3,'标准推理。5 分钟 / 1 小时缓存写入分别为 13 / 26 元每百万 Token。'],
+    ['kimi-k3',20,100,2,'标准推理。5 分钟 / 1 小时缓存写入分别为 20 / 40 元每百万 Token。'],
+    ['kimi-k3.1-pro-highspeed',26,136,1.3,'高速推理。5 分钟 / 1 小时缓存写入分别为 26 / 52 元每百万 Token。'],
+  ]),
+  ...cnyTokens('zhipu',zhipuPricing,[
+    ['glm-5.4',8,28,2],['glm-5.3',8,28,2],['glm-5.2',8,28,2],
+    ['glm-5.3-flash',0.8,2.8,0.23],['glm-5.3-flashx',2,7,0.57],['glm-5.3-flashx-legal',2,7,0.57],
+    ['glm-5.1',6,24,1.3,'输入不足 32K。达到 32K 时，每百万 Token 的输入、输出、缓存命中价分别为 8、28、2 元。'],
+    ['glm-5',4,18,1,'输入不足 32K。达到 32K 时，每百万 Token 的输入、输出、缓存命中价分别为 6、22、1.5 元。'],
+    ['embedding-3',0.5,0,null,inputOnly],
+  ],'在线推理。缓存存储限时免费。'),
+  ...cnyTokens('aliyun',aliyunPricing,[
+    ['qwen4-max',10,30],['qwen3.8-max',12,36],['qwen3.8-flash',0.8,2.7],
+    ['qwen3.8-2.4t-a95b',12,36],['qwen3.8-27b',3,12],
+    ['qwen3.7-max',12,36],
+    ['qwen3.7-plus',2,8,null,`${aliyunBeijing} 输入不超过 256K 的原价，超过 256K 为输入 6、输出 24 元每百万 Token。`],
+    ['qwen3.7-flash',0.2,0.8,null,`${aliyunBeijing} 输入不超过 32K，32K 以上至 256K 为 0.6 / 2.4 元，超过 256K 为 1.2 / 4.8 元每百万 Token（输入 / 输出）。`],
+    ['qwen3.6-plus',2,12,null,`${aliyunBeijing} 输入不超过 256K，超过 256K 为输入 8、输出 48 元每百万 Token。`],
+    ['qwen3.6-flash',1.2,7.2,null,`${aliyunBeijing} 输入不超过 256K，超过 256K 为输入 4.8、输出 28.8 元每百万 Token。`],
+    ['qwen3.6-35b-a3b',1.8,10.8],
+    ['qwen3.5-27b',0.6,4.8,null,`${aliyunBeijing} 输入不超过 128K，超过 128K 为输入 1.8、输出 14.4 元每百万 Token。`],
+    ['deepseek-v4.1-flash-1017',2,8,null,`${aliyunBeijing} 忙时价，闲时输入 1、输出 4 元每百万 Token。`],
+    ['glm-5.3',8,28],
+    ['qwen3.7-text-embedding',0.5,0,null,`${aliyunBeijing}${inputOnly}`],
+    ['qwen3.7-text-embedding-flash',0.125,0,null,`${aliyunBeijing}${inputOnly}`],
+    ['text-embedding-v4',0.5,0,null,`${aliyunBeijing}${inputOnly}`],
+    ['text-embedding-v3',0.5,0,null,`${aliyunBeijing}${inputOnly}`],
+  ],aliyunBeijing),
+  ...cnyTokens('volcengine',arkPricing,[
+    ['doubao-seed-evolving',6,30,1.2],
+    ['doubao-seed-2-1-pro-260915',6,30,1.2],
+    ['doubao-seed-2-1-lite-260915',0.8,2.7,0.16,`${arkText} 音频输入及其缓存命中分别为 12 和 2.4 元每百万 Token。`],
+    ['doubao-seed-2-1-turbo-260628',3,15,0.6],
+    ['doubao-seed-2-0-lite-260428',0.6,3.6,0.12,`${arkText} 输入不超过 32K。32K 以上至 128K 每百万 Token 为 0.9 / 5.4 / 0.18 元，超过 128K 为 1.8 / 10.8 / 0.36 元（输入 / 输出 / 缓存命中）。`],
+    ['doubao-seed-2-0-mini-260428',0.2,2,0.04,`${arkText} 输入不超过 32K。32K 以上至 128K 每百万 Token 为 0.4 / 4 / 0.08 元，超过 128K 为 0.8 / 8 / 0.16 元（输入 / 输出 / 缓存命中）。`],
+    ['doubao-seedance-2-5-260628',0,70,null,'按生成视频 Token 计费。480p/720p 无视频输入为 70 元，含视频输入为 42 元每百万 Token。1080p 为 77 / 46 元，4K 为 31 / 19 元（无 / 有视频输入）。'],
+    ['doubao-seedance-2-5-flash-261115',0,46,null,'按生成视频 Token 计费。480p/720p 无视频输入为 46 元，含视频输入为 28 元每百万 Token。'],
+    ['doubao-seedance-2-0-260128',0,46,null,'按生成视频 Token 计费。480p/720p 无视频输入为 46 元，含视频输入为 28 元每百万 Token。1080p 为 51 / 31 元，4K 为 26 / 16 元（无 / 有视频输入）。'],
+    ['doubao-seedance-2-0-fast-260128',0,37,null,'按生成视频 Token 计费。480p/720p 无视频输入为 37 元，含视频输入为 22 元每百万 Token。'],
+    ['doubao-seedance-2-0-mini-260615',0,23,null,'按生成视频 Token 计费。480p/720p 无视频输入为 23 元，含视频输入为 14 元每百万 Token。'],
+  ],arkText),
+  cnyImage('volcengine','doubao-seedream-5-5-261028',arkPricing,0.13,'输出不超过 261 万像素。更高分档为 0.23 或 0.52 元/张，输入图片为 0.05 元/张。'),
+  cnyImage('volcengine','doubao-seedream-5-0-pro-260628',arkPricing,0.30,'单图生成，输出不超过 261 万像素。更高分辨率 0.60 元/张。拆分图层按 0.15 或 0.30 元/张。首张输入图片免费，第 2 张起 0.02 元/张。'),
+  ...cnyTokens('tencent',tencentPricing,[
+    ['hy4',6,18,0.3,'广州在线推理目录价。北京时间 2026-12-31 23:59:59 前按目录价 50% 结算。'],
+    ['hy4-flash',0.5,2,0.02],['hy3',1,4,0.25],
+    ['hy-mt3-pro',0.5,2],['hy-mt3-plus',0.5,2],['hy-mt3-lite',0.3,1.2],
+  ],'广州地区在线推理按需价格。'),
+  ...cnyTokens('baidu',baiduPricing,[
+    ['ernie-5.5-flash-preview',2,8,0.2,`按活动结束后原价。 ${baiduPeak}`],
+    ['ernie-5.1',4,18,null,'输入不超过 32K。32K 以上至 128K 为输入 6、输出 22 元每百万 Token。'],
+    ['ernie-light-dt-1.0',8,28,0.8],
+    ['deepseek-v4.1-flash-1017',2,8,0.04,baiduPeak],
+    ['deepseek-v4-pro-0813',9,27,null,'北京时间 8:00–22:00 高峰价，22:00–次日 8:00 输入 4.5、输出 13.5 元每百万 Token。定价页注明缓存命中优惠已结束。'],
+    ['deepseek-v4-pro',12,24,1],
+  ]),
+  ...cnyTokens('minimax',minimaxPricing,[
+    ['MiniMax-M3.1-Flash',1,4,0.1],
+    ['MiniMax-M3',2.1,8.4,0.42,'标准推理，输入不超过 512K。超过 512K 的输入、输出、缓存读取价为 4.2、16.8、0.84 元每百万 Token。优先模式按标准版 1.5 倍。'],
+  ]),
+  ...cnyTokens('xiaomi',mimoFlash,[
+    ['mimo-v2.6-pro',3,6,0.025,undefined,'https://mimo.mi.com/models/en-US/mimo-v2.6-pro'],
+    ['mimo-v2.6-flash',1,2,0.02],
+    ['mimo-v2.6-pro-ultraspeed',30,60,0.25,undefined,'https://mimo.mi.com/models/zh-CN/mimo-v2.6-pro-ultraspeed'],
+  ],'按量 API 文本价。'),
+  ...cnyTokens('stepfun',stepfunPricing,[
+    ['step-5-preview',7,20,0.7],
+    ['step-3.7-flash',1.35,8.1,0.27,undefined,'https://platform.stepfun.com/docs/zh/guides/models/step-3.7-flash'],
+    ['step-3.5-flash',0.7,2.1,0.14,undefined,'https://platform.stepfun.com/docs/zh/guides/models/step-3.5-flash'],
+  ]),
+  ...cnyTokens('iflytek',sparkPricing,[
+    ['spark-x2.5',3.2,12,null,'在线推理目录价。厂商页面显示限时优惠，实际折扣及缓存命中价以账户报价为准。'],
+    ['spark-x2.5-4b',0,0,null,'厂商模型广场显示限时免费。优惠结束后以官方价格为准。'],
+    ['spark-x2.5-1.7b',0,0,null,'厂商模型广场标为免费。'],
+  ]),
+  ...cnyTokens('siliconflow',siliconflowPricing,[
+    ['BAAI/bge-m3',0,0,null,'普通版免费，Pro 版另计。'],
+    ['BAAI/bge-reranker-v2-m3',0,0,null,'普通版免费，Pro 版另计。'],
+    ['Qwen/Qwen3-Embedding-8B',0.28,0,null,inputOnly,'https://www.siliconflow.cn/models/Qwen%2FQwen3-Embedding-8B'],
+    ['Qwen/Qwen3-Reranker-8B',0.28,0,null,inputOnly,'https://www.siliconflow.cn/models/Qwen%2FQwen3-Reranker-8B'],
+  ]),
+  cnyImage('siliconflow','Qwen/Qwen-Image',siliconflowPricing,0.30),
+  cnyImage('siliconflow','Kwai-Kolors/Kolors',siliconflowPricing,0),
+  ...cnyTokens('openai',openaiPricing,[
+    ['gpt-5.4',toCny(2.5),toCny(15),toCny(0.25),`标准文本价，美元原价 2.5 / 15 / 0.25（输入 / 输出 / 缓存命中）。${openaiRate}超过 272K 输入、Batch 和区域处理另计。`],
+    ['gpt-5.4-mini',toCny(0.75),toCny(4.5),toCny(0.075),`标准文本价，美元原价 0.75 / 4.5 / 0.075（输入 / 输出 / 缓存命中）。${openaiRate}Batch 和区域处理另计。`],
+  ]),
 ];

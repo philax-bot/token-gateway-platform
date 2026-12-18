@@ -11,6 +11,7 @@ import type {PersonScope} from '@ai-gateway/contracts';
 import {OFFICIAL_MODEL_PRESETS,OFFICIAL_MODEL_REFERENCE_PRICES,officialModelPresetId,type OfficialModelPreset} from '@ai-gateway/contracts';
 import {referencePriceFields,referencePriceInYuan,serviceReferenceGroup,serviceReferencePrice} from './model-reference-price';
 import {poolModelFieldKey,poolModelSelectionProblem,selectedPoolMappings} from './pool-source-selection';
+import {readTimePricing,timePricingExtras,timePricingFields,timePricingInitial,usesOffPeakBase} from './time-pricing-fields';
 
 export type RunCommand=(type:string,payload:Record<string,unknown>,confirm?:boolean|PlatformCommand)=>Promise<unknown|null>;
 const option=(id:string,name:string)=>({value:id,label:name});
@@ -293,31 +294,38 @@ export function makeEditors(d:PlatformSnapshot,run:RunCommand,open:(editor:Edito
           [`cost:inputPrice:${id}`]:'',[`cost:outputPrice:${id}`]:'',[`cost:cachedInputPrice:${id}`]:'',
           [`meter:price:${id}`]:'',[`meter:costPrice:${id}`]:'',
         };
-        for(const [field,label] of [['input','输入'],['output','输出'],['cachedInput','缓存输入']]){fields.push({key:`${field}:${id}`,label:`${label}基准价（元 / 百万 Token）`,group:'计费基准价',type:'number',step:'0.000001',show:token,help:'免费填 0，未知留空。'}); const key=`${field}Price` as 'inputPrice'|'outputPrice'|'cachedInputPrice'; initial[`${field}:${id}`]=mapping?.[key]?.toString()??'';}
-        fields.push(...(['inputPrice','outputPrice','cachedInputPrice'] as const).map((field,index)=>({key:`cost:${field}:${id}`,label:`${['输入','输出','缓存输入'][index]}成本价（元 / 百万 Token）`,type:'number' as const,required:true,show:token,group:'上游成本价',help:'按供应商实际成本填写，免费填 0。'})));
+        if(hasPermission(d.actor,'pricing.write'))fields.push(...timePricingFields(id,token,d.pricingCalendars??[]));
+        for(const [field,label] of [['input','输入'],['output','输出'],['cachedInput','缓存输入']]){fields.push({key:`${field}:${id}`,label:`${label}基准价（元 / 百万 Token）`,group:'计费基准价',type:'number',step:'0.000001',show:token,requiredWhen:v=>usesOffPeakBase(v,id,'baseline'),labelWhen:v=>`${label}${usesOffPeakBase(v,id,'baseline')?'低谷基准价':'基准价'}（元 / 百万 Token）`,helpWhen:v=>usesOffPeakBase(v,id,'baseline')?'填写低谷时段单价，免费填 0。':'免费填 0，未知留空。'}); const key=`${field}Price` as 'inputPrice'|'outputPrice'|'cachedInputPrice'; initial[`${field}:${id}`]=mapping?.[key]?.toString()??'';}
+        fields.push(...(['inputPrice','outputPrice','cachedInputPrice'] as const).map((field,index)=>({key:`cost:${field}:${id}`,label:`${['输入','输出','缓存输入'][index]}成本价（元 / 百万 Token）`,type:'number' as const,required:true,show:token,group:'上游成本价',labelWhen:(v:FormValues)=>`${['输入','输出','缓存输入'][index]}${usesOffPeakBase(v,id,'cost')?'低谷成本价':'成本价'}（元 / 百万 Token）`,help:'按供应商实际成本填写，免费填 0。'})));
         for(const field of ['inputPrice','outputPrice','cachedInputPrice'] as const)initial[`cost:${field}:${id}`]=mapping?.costPrice?.[field]?.toString()??'';
         for(const [field,label,group,help] of [['price','单位计费基准价（CNY）','计费基准价','免费填 0，未知留空。'],['costPrice','单位上游成本（CNY）','上游成本价','按供应商实际成本填写，免费填 0。'],['estimatedUnits','默认预占用量','用量设置','上游未提供预估时使用。'],['maxUnits','单次最大用量','用量设置','拒绝超出上限的请求。']]){fields.push({key:`meter:${field}:${id}`,label,group,type:'number',step:'0.000001',show:meter,required:true,help});initial[`meter:${field}:${id}`]=mapping?.meter?.[field as 'price']?.toString()??(field==='estimatedUnits'?'1':field==='maxUnits'?'1000':'');}
         initial[`upstream:${id}`]=mapping?.upstreamModel??defaultUpstreamModel(definition,provider?.id??'openai-compatible');fields.push(...limitFields(`mapping:${id}`,'模型入口保护',show));Object.assign(initial,limitInitial(`mapping:${id}`,mapping?.limits));
         const title=definition.name===definition.modelId?definition.name:`${definition.name} · ${definition.modelId}`;
         const section:NonNullable<FieldSpec['section']>={id,title};
         if(hasPermission(d.actor,'pricing.write')){
+          Object.assign(initial,timePricingInitial(id,mapping?.timePricing));
           const quote=(v:FormValues)=>{
             const saved=definition.referencePrices?.find(item=>item.providerId===v.providerId&&item.upstreamModel===String(v[`upstream:${id}`]).trim());
             return saved&&referencePriceInYuan(saved,d.settings.yuanPerDollar);
           };
           section.context=v=>serviceReferencePrice(quote(v),v,id);
-          section.groupContext=(group,v,apply)=>['计费基准价','上游成本价'].includes(group)?serviceReferenceGroup(quote(v),v,id,apply,group==='上游成本价'?'cost':'baseline'):null;
+          section.groupContext=(group,v,apply)=>{
+            if(group!=='计费基准价'&&group!=='上游成本价')return timePricingExtras(group,id,v,apply);
+            const target=group==='上游成本价'?'cost':'baseline';
+            return usesOffPeakBase(v,id,target)?null:serviceReferenceGroup(quote(v),v,id,apply,target);
+          };
         }
         for(const field of fields.slice(start))field.section=section;
       }
-      const priceField=(field:FieldSpec)=>/^(unit:|input:|output:|cachedInput:|cost:|meter:)/.test(field.key);
+      const priceField=(field:FieldSpec)=>/^(unit:|input:|output:|cachedInput:|cost:|meter:|timePricing:)/.test(field.key);
       const visibleFields=pricesOnly?fields.filter(priceField):hasPermission(d.actor,'pricing.write')?fields:fields.filter(field=>!priceField(field));
       edit(pricesOnly?'调整模型计价':existing?'编辑模型服务':'接入模型服务',visibleFields,initial,pricesOnly?'pricing.update':'save.service',v=>{
         if(!pricesOnly&&values(v.definitionIds).some(id=>!modelOptions(String(v.providerId)).some(definition=>definition.id===id)))throw new Error('有模型未关联当前供应商，请重新选择。');
-        const payload={id:existing?.id,videoCancellation:v.cancelPath?{path:v.cancelPath,method:v.cancelMethod}:null,name:v.name,providerId:v.providerId,baseUrl:v.baseUrl,protocolPaths:{...(v.responsesPath?{responses:v.responsesPath}:{}),...(v.messagesPath?{messages:v.messagesPath}:{})},modalityPaths:Object.fromEntries(Object.keys(MODEL_KINDS).filter(k=>v[`path:${k}`]).map(k=>[k,v[`path:${k}`]])),credentialId:v.credentialMode==='inline'?existing?.credentialId??null:v.credentialMode==='managed'?v.credentialId||null:null,credentialRef:v.credentialMode==='keep'?retainedCredentialRef(v.providerId):null,credentialSecret:v.credentialMode==='inline'&&v.credentialSecret?String(v.credentialSecret):undefined,active:v.active==='yes',limits:readLimits('service',v),sharedCapacityId:v.sharedCapacityId||null,mappings:values(pricesOnly?initial.definitionIds:v.definitionIds).map(id=>{const metered=v[`unit:${id}`]!=='tokens';return {definitionId:id,upstreamModel:v[`upstream:${id}`],meter:metered&&v[`meter:price:${id}`]!==''?{unit:v[`unit:${id}`],price:Number(v[`meter:price:${id}`]),costPrice:v[`meter:costPrice:${id}`]===''?null:Number(v[`meter:costPrice:${id}`]),estimatedUnits:Number(v[`meter:estimatedUnits:${id}`]),maxUnits:Number(v[`meter:maxUnits:${id}`])}:null,costPrice:metered?null:readCostPrice(v,id),...(Object.fromEntries(['input','output','cachedInput'].map(k=>[k+'Price',metered?null:v[`${k}:${id}`]===''?null:Number(v[`${k}:${id}`])])) as Record<'inputPrice'|'outputPrice'|'cachedInputPrice',number|null>),limits:readLimits(`mapping:${id}`,v)};})};
-        if(pricesOnly)return {serviceId:existing!.id,mappings:payload.mappings.map(({definitionId,inputPrice,outputPrice,cachedInputPrice,costPrice,meter})=>({definitionId,inputPrice,outputPrice,cachedInputPrice,costPrice,meter}))};
-        if(!hasPermission(d.actor,'pricing.write'))payload.mappings=payload.mappings.map(mapping=>{const technical={...mapping} as Record<string,unknown>;for(const key of ['inputPrice','outputPrice','cachedInputPrice','costPrice','meter','priceCurrencies'])delete technical[key];return technical as typeof mapping;});
-        return payload;
+        const pricingTrial=v.$pricingTrial?new Date(String(v.$pricingTrial)).toISOString():undefined;
+        const payload={id:existing?.id,videoCancellation:v.cancelPath?{path:v.cancelPath,method:v.cancelMethod}:null,name:v.name,providerId:v.providerId,baseUrl:v.baseUrl,protocolPaths:{...(v.responsesPath?{responses:v.responsesPath}:{}),...(v.messagesPath?{messages:v.messagesPath}:{})},modalityPaths:Object.fromEntries(Object.keys(MODEL_KINDS).filter(k=>v[`path:${k}`]).map(k=>[k,v[`path:${k}`]])),credentialId:v.credentialMode==='inline'?existing?.credentialId??null:v.credentialMode==='managed'?v.credentialId||null:null,credentialRef:v.credentialMode==='keep'?retainedCredentialRef(v.providerId):null,credentialSecret:v.credentialMode==='inline'&&v.credentialSecret?String(v.credentialSecret):undefined,active:v.active==='yes',limits:readLimits('service',v),sharedCapacityId:v.sharedCapacityId||null,mappings:values(pricesOnly?initial.definitionIds:v.definitionIds).map(id=>{const metered=v[`unit:${id}`]!=='tokens';const timePricing=hasPermission(d.actor,'pricing.write')?readTimePricing(v,id):undefined;return {definitionId:id,upstreamModel:v[`upstream:${id}`],...(timePricing&&(timePricing.baseline||timePricing.cost||existing?.mappings.find(mapping=>mapping.definitionId===id)?.timePricing)?{timePricing}:{}),meter:metered&&v[`meter:price:${id}`]!==''?{unit:v[`unit:${id}`],price:Number(v[`meter:price:${id}`]),costPrice:v[`meter:costPrice:${id}`]===''?null:Number(v[`meter:costPrice:${id}`]),estimatedUnits:Number(v[`meter:estimatedUnits:${id}`]),maxUnits:Number(v[`meter:maxUnits:${id}`])}:null,costPrice:metered?null:readCostPrice(v,id),...(Object.fromEntries(['input','output','cachedInput'].map(k=>[k+'Price',metered?null:v[`${k}:${id}`]===''?null:Number(v[`${k}:${id}`])])) as Record<'inputPrice'|'outputPrice'|'cachedInputPrice',number|null>),limits:readLimits(`mapping:${id}`,v)};})};
+        if(pricesOnly)return {serviceId:existing!.id,pricingTrial,mappings:payload.mappings.map(({definitionId,inputPrice,outputPrice,cachedInputPrice,costPrice,meter,timePricing})=>({definitionId,inputPrice,outputPrice,cachedInputPrice,costPrice,meter,...(timePricing?{timePricing}:{})}))};
+        if(!hasPermission(d.actor,'pricing.write'))payload.mappings=payload.mappings.map(mapping=>{const technical={...mapping} as Record<string,unknown>;for(const key of ['inputPrice','outputPrice','cachedInputPrice','costPrice','meter','priceCurrencies','timePricing'])delete technical[key];return technical as typeof mapping;});
+        return {...payload,pricingTrial};
       },pricesOnly?'价格变更仅用于新准入的请求。':'填写连接和凭据，选择模型并配置价格。连接验证通过后才能完成接入。');
     },
     pricing(existing:ModelService){this.service(existing,undefined,undefined,true);},

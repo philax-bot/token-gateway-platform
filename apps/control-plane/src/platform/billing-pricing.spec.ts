@@ -3,7 +3,7 @@ import {DemoStore} from '../store/demo.store';
 import {WorkspaceRepository} from './workspace.repository';
 import {PlatformService} from './platform.service';
 import {billingView} from './billing-visibility';
-import type {PlatformCommand} from '@ai-gateway/contracts';
+import {DEEPSEEK_TIME_PRICING,type PlatformCommand} from '@ai-gateway/contracts';
 
 async function execute(platform:PlatformService,command:PlatformCommand){
   const preview=await platform.preview('operator-demo-001',command);
@@ -11,6 +11,26 @@ async function execute(platform:PlatformService,command:PlatformCommand){
 }
 
 describe('billing configuration and visibility',()=>{
+  it('previews and validates both time schedules and preserves omitted rules for existing clients',async()=>{
+    const store=new DemoStore(),repository=new WorkspaceRepository(store);await repository.initialize();
+    const platform=new PlatformService(repository,store),service=(await repository.read()).services[0];
+    const {definitionId}=service.mappings[0];
+    const change=(timePricing?:unknown)=>({type:'pricing.update',payload:{serviceId:service.id,mappings:[{definitionId,timePricing}]},idempotencyKey:crypto.randomUUID()});
+    const rule={...DEEPSEEK_TIME_PRICING,offPeakDates:['2026-10-01']};
+    const command=change({baseline:rule,cost:rule});
+    const preview=await platform.preview('operator-demo-001',command);
+    expect(preview.impact.servicePricing).toMatchObject([{baselineSchedule:expect.stringContaining('09:00–12:00'),costSchedule:expect.stringContaining('2026-10-01')}]);
+    await platform.execute('operator-demo-001',{...command,previewToken:preview.previewToken});
+    const saved=async()=>(await repository.read()).services[0].mappings[0];
+    for(const invalid of [{timeZone:'invalid'}, {peakHours:[{start:'09:00',end:'12:00'},{start:'11:00',end:'14:00'}]}, {offPeakDates:['2026-02-30']}, {offPeakMultiplier:2}]){
+      await expect(execute(platform,change({baseline:{...rule,...invalid}}))).rejects.toThrow();
+    }
+    await execute(platform,change());
+    expect((await saved()).timePricing).toEqual({baseline:rule,cost:rule});
+    await execute(platform,change({baseline:null}));
+    expect((await saved()).timePricing).toEqual({cost:rule});
+    expect(billingView(await saved(),false).timePricing).toBeUndefined();
+  });
   it('preserves omitted settings for older clients and rejects partial or invalid prices',async()=>{
     const store=new DemoStore(),repository=new WorkspaceRepository(store);await repository.initialize();const platform=new PlatformService(repository,store);
     const save=async(type:string,payload:Record<string,unknown>)=>{const command={type,payload,idempotencyKey:crypto.randomUUID()},preview=await platform.preview('operator-demo-001',command);return (await platform.execute('operator-demo-001',{...command,previewToken:preview.previewToken})).result as Record<string,unknown>;};

@@ -6,17 +6,27 @@ import { SessionGuard, sessionToken, type UserRequest } from './session.guard';
 import { MaintenanceService } from './maintenance.service';
 import { operator } from './validation';
 import { MonitoringService } from './monitoring.service';
+import { PricingCalendarService } from './pricing-calendar.service';
 
 @Controller('/api/v1/platform')
 @UseGuards(SessionGuard)
 @UseInterceptors(BillingVisibilityInterceptor)
 export class PlatformController {
-  constructor(private readonly platform:PlatformService,private readonly maintenance:MaintenanceService,private readonly monitoring:MonitoringService){}
+  constructor(private readonly platform:PlatformService,private readonly maintenance:MaintenanceService,private readonly monitoring:MonitoringService,private readonly calendars:PricingCalendarService){}
   @Post('/safety/query') @HttpCode(200)
   safety(@Req() request:UserRequest,@Body() body:import('@ai-gateway/contracts').SafetyQuery){return this.platform.safetyReport(request.actor.id,body);}
   @Post('/safety/trial') @HttpCode(200)
   safetyTrial(@Req() request:UserRequest,@Body() body:Record<string,unknown>){return this.platform.safetyTrial(request.actor.id,body);}
   @Get('/state') state(@Req() request:UserRequest){return this.platform.snapshot(request.actor.id);}
+  @Get('/pricing-calendars') pricingCalendars(@Req() request:UserRequest){return this.calendars.list(request.actor.id);}
+  @Post('/pricing-calendars') @HttpCode(200)
+  savePricingCalendar(@Req() request:UserRequest,@Body() body:Record<string,unknown>){return this.calendars.save(request.actor.id,body);}
+  @Post('/pricing-calendars/:id/sync') @HttpCode(200)
+  syncPricingCalendar(@Req() request:UserRequest,@Param('id') id:string,@Body() body:Record<string,unknown>){return this.calendars.syncNow(request.actor.id,id,body.year);}
+  @Post('/pricing-calendars/:id/import') @HttpCode(200)
+  importPricingCalendar(@Req() request:UserRequest,@Param('id') id:string,@Body() body:Record<string,unknown>){return this.calendars.importYear(request.actor.id,id,body);}
+  @Post('/pricing-calendars/:id/publish') @HttpCode(200)
+  publishPricingCalendar(@Req() request:UserRequest,@Param('id') id:string,@Body() body:Record<string,unknown>){return this.calendars.publishYear(request.actor.id,id,body);}
   @Post('/people/query') @HttpCode(200)
   people(@Req() request:UserRequest,@Body() body:import('@ai-gateway/contracts').PersonQuery){return this.platform.people(request.actor.id,body);}
   @Post('/people/organizations') @HttpCode(200)

@@ -3,18 +3,20 @@ import type {PlatformCommand} from '@ai-gateway/contracts';
 import {ApiError,previewCommand,type Preview} from './client';
 import {ChangeSummary,Field,Modal,Status,type Editor,type FieldSpec,type FormValues} from './components';
 import {priceCurrencyLabel,servicePriceCurrency} from './model-reference-price';
+import {timePricingGroups,usesOffPeakBase} from './time-pricing-fields';
 
 const steps=['服务连接','选择模型','配置与计价','核对保存'] as const;
 const priceGroups=['计费基准价','上游成本价'] as const;
 const selectedIds=(values:FormValues)=>Array.isArray(values.definitionIds)?values.definitionIds:[];
 const groupFields=(fields:FieldSpec[])=>[...new Set(fields.flatMap(field=>field.group?[field.group]:[]))];
 type DraftReview={command:PlatformCommand;preview:Preview};
-type PriceReview={definitionId:string;name:string;upstreamModel?:string;afterBase:string;afterCost:string;effective:string;multiplier:number};
+type PriceReview={definitionId:string;name:string;upstreamModel?:string;afterBase:string;afterCost:string;effective:string;multiplier:number;baselineSchedule?:string;costSchedule?:string;baselineTrial?:string;costTrial?:string};
 type EndpointReview={before:string;after:string;sendsCredential:string};
 type SharedCapacityMove={before:string;after:string;appliesTo:string;existingHold:string};
 
 function fieldProblem(field:FieldSpec,values:FormValues){
   const value=values[field.key],empty=Array.isArray(value)?value.length===0:!String(value??'').trim();
+  if(field.type==='timeRanges'&&Array.isArray(value)&&value.some(range=>!/^\d{2}:\d{2}-\d{2}:\d{2}$/.test(range)))return `请填写每段${field.label}的开始和结束时间。`;
   if(empty&&(field.required||field.requiredWhen?.(values)))return `请填写或选择${field.labelWhen?.(values)??field.label}。`;
   if(!empty&&field.suffixWhen){
     const price=Number(value);
@@ -49,9 +51,9 @@ export function ServiceSetupFlow({editor,onClose,onCreate,returnTo,inPage}:{
     return (spec?.optionsWhen?.(values)??spec?.options)?.find(option=>option.value===values[key])?.label??String(values[key]??'');
   };
   const apply=(patch:FormValues)=>setValues(previous=>({...previous,...patch}));
-  const field=(spec:FieldSpec)=><div key={spec.key} data-editor-field={spec.key} className={['multiple','textarea','person'].includes(spec.type??'')?'wide-field':undefined}>
-    <Field spec={{...spec,label:spec.labelWhen?.(values)??spec.label,suffix:spec.suffixWhen?.(values),options:spec.optionsWhen?.(values)??spec.options,required:spec.required||spec.requiredWhen?.(values)}}
-      value={values[spec.key]??(spec.type==='multiple'?[]:'')} onChange={value=>setValues(previous=>({...previous,...spec.onChange?.(value,previous),[spec.key]:value}))}/>
+  const field=(spec:FieldSpec)=><div key={spec.key} data-editor-field={spec.key} className={['multiple','textarea','person','timeRanges'].includes(spec.type??'')?'wide-field':undefined}>
+    <Field spec={{...spec,label:spec.labelWhen?.(values)??spec.label,help:spec.helpWhen?.(values)??spec.help,suffix:spec.suffixWhen?.(values),options:spec.optionsWhen?.(values)??spec.options,required:spec.required||spec.requiredWhen?.(values)}}
+      value={values[spec.key]??(spec.type==='multiple'||spec.type==='timeRanges'?[]:'')} onChange={value=>setValues(previous=>({...previous,...spec.onChange?.(value,previous),[spec.key]:value}))}/>
     {spec.create&&<button type="button" className="link-button field-create" onClick={()=>onCreate(spec,{...values,$serviceStep:String(step),$serviceModel:current?.id??''})}>{spec.create.label}</button>}
   </div>;
   useEffect(()=>{heading.current?.focus();},[step]);
@@ -151,15 +153,17 @@ export function ServiceSetupFlow({editor,onClose,onCreate,returnTo,inPage}:{
           {currentSection.context?.(values,apply)}
           <div className="editor-price-columns">{priceGroups.map((group,index)=>{
             const items=current.fields.filter(spec=>spec.group===group);if(!items.length)return null;
-            const currency=servicePriceCurrency(values,current.id,index===0?'baseline':'cost');
+            const target=index===0?'baseline':'cost';
+            const currency=servicePriceCurrency(values,current.id,target);
             return <section className="editor-price-column" key={group} aria-label={group}>
-              <h4>{group} <Status value={currency==='USD'?'unverified':'active'} label={priceCurrencyLabel(currency)}/></h4>
+              <h4>{usesOffPeakBase(values,current.id,target)?`低谷${group}`:group} <Status value={currency==='USD'?'unverified':'active'} label={priceCurrencyLabel(currency)}/></h4>
               {items.map(field)}
               {currentSection.groupContext?.(group,values,apply)}
             </section>;
           })}</div>
           {groupFields(current.fields).filter(group=>!priceGroups.some(title=>title===group)).map(group=>
-            <details className="disclosure" key={group}><summary>{group}</summary><div className="form-grid">{current.fields.filter(spec=>spec.group===group).map(field)}</div></details>)}
+            <details className="disclosure" key={group} open={Object.values(timePricingGroups).some(title=>title===group)||undefined}><summary>{group}</summary><div className="form-grid">{current.fields.filter(spec=>spec.group===group).map(field)}{currentSection.groupContext?.(group,values,apply)}</div></details>)}
+          {current.fields.some(spec=>Object.values(timePricingGroups).some(group=>group===spec.group))&&<div className="form-grid"><Field spec={{key:'$pricingTrial',label:'核对指定时间的价格',type:'datetime',help:'按浏览器时区选择时间，在「核对保存」查看计费时段与日历版本。'}} value={values.$pricingTrial??''} onChange={value=>apply({$pricingTrial:value})}/></div>}
         </section>
       </div>}
       {step===2&&!current&&<p className="notice warning">请选择模型后再进行配置。</p>}
@@ -177,7 +181,11 @@ export function ServiceSetupFlow({editor,onClose,onCreate,returnTo,inPage}:{
           <div className="section-head"><h4>{row.name}</h4><button type="button" className="link-button" onClick={()=>{setModelId(row.definitionId);move(2);}}>修改配置</button></div>
           <dl className="detail-list"><div><dt>上游标识</dt><dd>{row.upstreamModel}</dd></div>
             <div><dt>计费基准价</dt><dd>{row.afterBase}</dd></div><div><dt>上游成本价</dt><dd>{row.afterCost}</dd></div>
-            {row.multiplier!==1&&<div><dt>实际计费价（倍率 ×{row.multiplier}）</dt><dd>{row.effective}</dd></div>}</dl>
+            {row.multiplier!==1&&<div><dt>计费价（模型倍率 ×{row.multiplier}，应用时段前）</dt><dd>{row.effective}</dd></div>}
+            {row.baselineSchedule&&<div><dt>对用户分时计价</dt><dd>{row.baselineSchedule}</dd></div>}
+            {row.costSchedule&&<div><dt>上游成本分时计价</dt><dd>{row.costSchedule}</dd></div>}
+            {row.baselineTrial&&<div><dt>指定时间的用户价格</dt><dd>{row.baselineTrial}</dd></div>}
+            {row.costTrial&&<div><dt>指定时间的上游价格</dt><dd>{row.costTrial}</dd></div>}</dl>
         </section>)}
         <p className="secondary">Token 价格依次为输入、输出和缓存输入。新请求使用保存后的价格，已准入调用按原快照结算。</p>
         {!pricingOnly&&<p className="secondary">保存后，未通过验证的配置会进入连接验证。验证通过后才能完成接入并加入模型池。</p>}

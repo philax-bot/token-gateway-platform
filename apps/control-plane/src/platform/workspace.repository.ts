@@ -50,10 +50,11 @@ export class WorkspaceRepository {
   }
   readUpstreamCredentials(){return this.readSelected(['upstreamCredentials'] as const,'maintenance_read');}
   readPeople(){return this.readSelected(['members','organizations','projects'] as const);}
+  readPricingCalendars(){return this.readSelected(['members','organizations','pricingCalendars'] as const);}
   readNotifications(){return this.readSelected(['monitoring'] as const,'maintenance_read');}
   readCapacity(){return this.readSelected(['tenantId','members','organizations','services','definitions','pools','settings'] as const,'maintenance_read');}
   readAuthentication(){return this.readSelected(['members','organizations','sessions'] as const,'auth_session');}
-  readMaintenance(){return this.readSelected(['tenantId','members','organizations','pools','entitlements','rules','services','definitions','monitoring','settings','retention'] as const,'maintenance_read');}
+  readMaintenance(){return this.readSelected(['tenantId','members','organizations','pools','entitlements','rules','services','definitions','monitoring','settings','retention','pricingCalendars'] as const,'maintenance_read');}
 
   // Field sets come only from the internal methods above. Filter the JSON object
   // on the server, preserving explicit nulls and absent optional top-level fields.
